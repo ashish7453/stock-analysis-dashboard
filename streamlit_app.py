@@ -390,19 +390,14 @@ def live_badge(live, ex="NSE"):
 
 
 def _short_namer(ex):
-    """'Nifty Financial Services 25/50' -> 'Financial Services 25/50',
-    'BSE Capital Goods' -> 'Capital Goods' (for charts and metric cards)."""
-    t = EXCHANGE_TEXT[ex]
-
-    def short(df):
+    """Names for charts and metric cards: the full index name as NSE/BSE
+    publish it ('Nifty 50', 'Nifty Midcap 100', 'BSE Capital Goods'), so
+    'Nifty 50' and 'BSE 100' are never cut down to a bare '50' or '100'."""
+    def full(df):
         d = df.copy()
-        d["Name"] = (d["Name"].str.replace(t["prefix"], "", regex=True, case=False)
-                     .str.strip().replace("", t["empty"]))
+        d["Name"] = d["Name"].astype(str).str.strip()
         return d
-    return short
-
-
-_short_names = _short_namer("NSE")
+    return full
 
 
 def category_summary(shown, cats):
