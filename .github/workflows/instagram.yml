@@ -7,7 +7,7 @@ on:
                                   # GitHub delays runs at :00/:30 the most. Runs can still start late;
                                   # the script always posts the last finished session.
     - cron: "13 14 * * 1-5"       # India daily   Mon-Fri 7:43 PM IST
-    - cron: "7 2 * * 2-6"         # USA daily     Tue-Sat 7:37 AM IST (previous US session)
+    - cron: "57 1 * * 2-6"        # USA daily     Tue-Sat 7:27 AM IST (previous US session)
     - cron: "3 3 * * 6"          # Weekly recap  Saturday 8:33 AM IST
     - cron: "37 2 * * 2-6"        # Global daily  Tue-Sat 8:07 AM IST (world indices, commodities)
     - cron: "33 3 * * 6"           # Global weekly Saturday 9:03 AM IST (+ currencies, 1 month)
@@ -56,7 +56,7 @@ jobs:
         run: |
           case "${{ github.event.schedule }}" in
             "13 14 * * 1-5") m=india-daily ;;
-            "7 2 * * 2-6")   m=us-daily ;;
+            "57 1 * * 2-6")  m=us-daily ;;
             "3 3 * * 6")    m=weekly ;;
             "37 2 * * 2-6")  m=global-daily ;;
             "33 3 * * 6")     m=global-weekly ;;
