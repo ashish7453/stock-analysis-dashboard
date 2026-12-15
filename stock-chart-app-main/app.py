@@ -472,6 +472,40 @@ def _download_close_table(symbols, start, end_req, threads=True):
     return strip_tz(closes.reindex(columns=symbols).astype(float))
 
 
+def _fill_from_intraday(closes, symbols, latest):
+    """Fill days after each symbol's last daily close, up to `latest`, with the
+    day's last 1-hour close (the regular-session close, as 4 PM is the last
+    bar's end). Never raises: on any problem the table comes back unchanged."""
+    try:
+        raw = yf.download(symbols, period="5d", interval="60m", auto_adjust=True,
+                          progress=False, group_by="column", threads=True)
+        if raw is None or raw.empty:
+            return closes
+        c = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw[["Close"]].rename(
+            columns={"Close": symbols[0]})
+        idx = c.index
+        if getattr(idx, "tz", None) is not None:          # bars are in exchange time
+            idx = idx.tz_localize(None)
+        days = pd.DatetimeIndex(idx).normalize()
+        daily = c.set_axis(days).groupby(level=0).last()
+        latest = pd.Timestamp(latest).normalize()
+        out = closes.copy()
+        for s in symbols:
+            if s not in daily.columns:
+                continue
+            last = out[s].dropna().index.max()
+            fill = daily[s].dropna()
+            fill = fill[(fill.index > last) & (fill.index <= latest)]
+            if fill.empty:
+                continue
+            new_idx = out.index.union(fill.index)
+            out = out.reindex(new_idx)
+            out.loc[fill.index, s] = fill.values
+        return out
+    except Exception:
+        return closes
+
+
 def download_closes(symbols, start, end, retry_wait=2.0):
     """Closing prices for many symbols in ONE batched request
     (rows = dates, columns = symbols). `end` is inclusive.
@@ -508,6 +542,12 @@ def download_closes(symbols, start, end, retry_wait=2.0):
                     closes[s] = closes[s].combine_first(one[s].reindex(idx))
             except Exception:
                 pass
+        # Still behind: Yahoo's DAILY history for some ETFs (XLK, ARKK...) lags
+        # for hours after the US close, while its intraday bars are up to date.
+        # Fill the missing days with each day's last hourly close.
+        still = [s for s in have if closes[s].dropna().index.max() < latest]
+        if still:
+            closes = _fill_from_intraday(closes, still, latest)
 
     if all(closes[s].dropna().empty for s in symbols):
         errs = _yahoo_errors()
