@@ -260,6 +260,15 @@ def build(mode, out):
             parts.append(txt)
         for lbl, fn in (("NSE indices", a), ("Nifty 50", b), ("NSE rankings", c)):
             attempt(lbl, fn)
+        # The NSE sectoral/thematic slides are the heart of this post, and NSE
+        # publishes its end-of-day file around 6-7 PM. A run that starts before
+        # that (GitHub sometimes starts runs hours off schedule) must not post a
+        # half post that then blocks the full one: wait for a later run, unless
+        # it is already late at night.
+        late = now_ist.replace(tzinfo=None) >= dt.datetime.combine(day, dt.time(23, 0))
+        if not any("nse-sectoral" in f.name for f in files) and not late:
+            raise Skip("NSE sector slides not ready (NSE's end-of-day file is not out yet); "
+                       "will try again on the next run")
         head = f"📊 Indian market today, {lab}"
         tags = TAGS_IN
     elif mode == "us-daily":
@@ -481,6 +490,20 @@ class Instagram:
                 log("::warning::Instagram gave a new token but GH_PAT is not set, so it "
                     "could not be saved. Update the IG_ACCESS_TOKEN secret within 60 days.")
 
+    def create(self, tries=4, **params):
+        """Create one media container. Instagram fetches the image from GitHub
+        itself and that download sometimes fails once ("Media download has
+        failed"), so try again a few times before giving up."""
+        for i in range(tries):
+            try:
+                return self.call("POST", f"{self.uid}/media", **params)["id"]
+            except RuntimeError as e:
+                if i == tries - 1 or not re.search(r"2207052|could not be fetched|download has failed|"
+                                                   r"is_transient': True|timeout|Please retry", str(e)):
+                    raise
+                log(f"  Instagram could not fetch the image yet; retrying in {20 * (i + 1)} s")
+                time.sleep(20 * (i + 1))
+
     def wait(self, cid):
         for _ in range(40):
             s = self.call("GET", cid, fields="status_code")["status_code"]
@@ -493,11 +516,11 @@ class Instagram:
 
     def post(self, urls, caption):
         if len(urls) == 1:
-            cid = self.call("POST", f"{self.uid}/media", image_url=urls[0], caption=caption)["id"]
+            cid = self.create(image_url=urls[0], caption=caption)
         else:
             kids = []
             for u in urls[:10]:
-                kid = self.call("POST", f"{self.uid}/media", image_url=u, is_carousel_item="true")["id"]
+                kid = self.create(image_url=u, is_carousel_item="true")
                 self.wait(kid)
                 kids.append(kid)
             cid = self.call("POST", f"{self.uid}/media", media_type="CAROUSEL",
