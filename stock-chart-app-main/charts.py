@@ -212,9 +212,10 @@ def candles(ticker, data, height=640):
 
 
 # --------------------------------------------------------- EMA crossover signals
-def ema_cross(df, trades, title, fast=13, slow=40, log_y=False, height=620):
-    """Close with the fast/slow EMAs, BUY (green up) and SELL (red down)
-    markers at each signal, and the time spent invested shaded green."""
+def ema_cross(df, trades, title, fast=3, slow=8, log_y=False, height=620):
+    """Close with the fast/slow EMAs and the 40-bar EMA, BUY (green up) and
+    SELL (red down) markers, sell warnings (orange x) and the time spent
+    invested shaded green."""
     if df is None or df.empty:
         return None
     fig = go.Figure()
@@ -225,25 +226,53 @@ def ema_cross(df, trades, title, fast=13, slow=40, log_y=False, height=620):
     fig.add_trace(go.Scatter(x=df.index, y=df["Close"], name="Close",
                              line=dict(color="#8b949e", width=1.4)))
     fig.add_trace(go.Scatter(x=df.index, y=df["EMA fast"], name=f"{fast} EMA",
-                             line=dict(color="#f59e0b", width=2)))
+                             line=dict(color="#f59e0b", width=1.8)))
     fig.add_trace(go.Scatter(x=df.index, y=df["EMA slow"], name=f"{slow} EMA",
-                             line=dict(color="#3b82f6", width=2)))
+                             line=dict(color="#3b82f6", width=1.8)))
+    if "EMA 40" in df:
+        fig.add_trace(go.Scatter(x=df.index, y=df["EMA 40"], name="40 EMA (trend)",
+                                 line=dict(color="#a855f7", width=1.2, dash="dot"),
+                                 visible="legendonly"))
     if len(trades):
         fig.add_trace(go.Scatter(
             x=trades["Buy signal"], y=trades["Buy price"], mode="markers", name="BUY",
-            marker=dict(symbol="triangle-up", size=13, color="#16a34a",
+            marker=dict(symbol="triangle-up", size=12, color="#16a34a",
                         line=dict(color="white", width=1)),
             hovertemplate="BUY %{x|%d %b %Y}<br>%{y:,.2f}<extra></extra>"))
         sells = trades.dropna(subset=["Sell signal"])
         fig.add_trace(go.Scatter(
             x=sells["Sell signal"], y=sells["Sell price"], mode="markers", name="SELL",
-            marker=dict(symbol="triangle-down", size=13, color="#dc2626",
+            marker=dict(symbol="triangle-down", size=12, color="#dc2626",
                         line=dict(color="white", width=1)),
-            customdata=sells["Gain (%)"],
-            hovertemplate="SELL %{x|%d %b %Y}<br>%{y:,.2f}<br>trade %{customdata:+.1f}%<extra></extra>"))
+            customdata=np.stack([sells["Gain (%)"], sells["Sell reason"]], axis=-1),
+            hovertemplate="SELL %{x|%d %b %Y} (%{customdata[1]})<br>%{y:,.2f}"
+                          "<br>trade %{customdata[0]:+.1f}%<extra></extra>"))
+    if "Warning" in df and df["Warning"].any():
+        w = df[df["Warning"]]
+        fig.add_trace(go.Scatter(
+            x=w.index, y=w["Close"] * 1.04, mode="markers", name="Sell warning",
+            marker=dict(symbol="x", size=9, color="#f97316"),
+            hovertemplate="Sell warning %{x|%d %b %Y}<extra></extra>"))
     if log_y:
-        fig.update_yaxes(type="log", dtick="D2", tickformat=",.0f")   # 1-2-5 labels only
+        lo, hi = df["Close"].min(), df["Close"].max()
+        # many decades: label only 1-2-5 steps; a narrow range: Plotly's own labels
+        fig.update_yaxes(type="log", tickformat=",.0f",
+                         dtick="D2" if lo > 0 and hi / lo > 30 else None)
     fig.update_yaxes(title_text="Price")
+    fig.update_xaxes(showgrid=False)
+    fig.update_layout(hovermode="x unified",
+                      legend=dict(orientation="h", y=1.02, x=1, xanchor="right", yanchor="bottom"))
+    return _base_layout(fig, title, height)
+
+
+def equity_curves(curves, title, height=420):
+    """Growth of 1 (log scale): following the signals vs buy and hold."""
+    fig = go.Figure()
+    for col, color in (("Signals", "#16a34a"), ("Buy & hold", "#8b949e")):
+        fig.add_trace(go.Scatter(x=curves.index, y=curves[col], name=col,
+                                 line=dict(color=color, width=2),
+                                 hovertemplate=f"{col}: %{{y:,.2f}}x<extra></extra>"))
+    fig.update_yaxes(type="log", title_text="Growth of 1")
     fig.update_xaxes(showgrid=False)
     fig.update_layout(hovermode="x unified",
                       legend=dict(orientation="h", y=1.02, x=1, xanchor="right", yanchor="bottom"))
