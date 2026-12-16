@@ -1354,6 +1354,171 @@ def seasonality_tables(ticker, years, include_partial=False):
     return heat, summary, int(frame["Year"].nunique())
 
 
+# --------------------------------------------------------------- EMA crossover signals
+# A trend-following BUY/SELL signal: BUY when the fast EMA of closing prices
+# crosses above the slow EMA, SELL when it crosses back below. The default is
+# the weekly 13/40 EMA pair, tested on Nifty 50, Nasdaq and Dow back to the
+# 1970s-90s: it caught the long trends but gave many false signals in slow,
+# sideways markets (the Dow), so a "confirm" setting can wait for the cross
+# to hold for a few bars before acting.
+
+EMA_SCAN_LISTS = {
+    "Indian indices": {
+        "^NSEI": "Nifty 50", "^BSESN": "Sensex", "^NSEBANK": "Nifty Bank",
+        "^CNXIT": "Nifty IT", "^CNXAUTO": "Nifty Auto", "^CNXPHARMA": "Nifty Pharma",
+        "^CNXFMCG": "Nifty FMCG", "^CNXMETAL": "Nifty Metal", "^CNXREALTY": "Nifty Realty",
+        "^CNXENERGY": "Nifty Energy", "^CNXPSUBANK": "Nifty PSU Bank", "^CNXMEDIA": "Nifty Media",
+        "^CNXINFRA": "Nifty Infra", "^NSEMDCP50": "Nifty Midcap 50", "^CRSLDX": "Nifty 500"},
+    "World indices": WORLD_INDICES,
+    "USA sectors & themes": {s: n for s, (n, _) in US_INDICES.items()},
+}
+
+
+def _weekly(daily, completed_only=True, now=None):
+    """Daily closes -> week-ending-Friday closes. The current week is dropped
+    while it is still running, unless completed_only is False."""
+    w = daily.resample("W-FRI").last().dropna(how="all")
+    if completed_only and len(w):
+        now = pd.Timestamp(now or _naive_utc_now())
+        if w.index[-1].normalize() >= now.normalize() and now.weekday() < 5:
+            w = w.iloc[:-1]
+    return w
+
+
+def ema_signal_table(closes, fast=13, slow=40, confirm=1, warmup=None):
+    """For one close series: EMAs, position (1 = in after a BUY, 0 = out),
+    and the trades. A cross must hold for `confirm` bars before it counts;
+    the first `warmup` bars (default 2 x slow) only let the EMAs settle."""
+    s = closes.dropna().astype(float)
+    df = pd.DataFrame({"Close": s})
+    df["EMA fast"] = s.ewm(span=fast, adjust=False).mean()
+    df["EMA slow"] = s.ewm(span=slow, adjust=False).mean()
+    above = (df["EMA fast"] > df["EMA slow"]).to_numpy()
+    warmup = 2 * slow if warmup is None else warmup
+    pos = np.zeros(len(df), dtype=int)
+    state, run, last = 0, 0, None
+    for i, a in enumerate(above):
+        run = run + 1 if a == last else 1
+        last = a
+        if i >= warmup and run >= confirm:
+            state = int(a)
+        pos[i] = state if i >= warmup else 0
+    df["Position"] = pos
+    # trades: an entry where position goes 0 -> 1, an exit where it goes 1 -> 0
+    trades = []
+    entry = None
+    for i in range(len(df)):
+        prev = pos[i - 1] if i else 0
+        if pos[i] == 1 and prev == 0:
+            entry = i
+        elif pos[i] == 0 and prev == 1 and entry is not None:
+            trades.append((entry, i))
+            entry = None
+    if entry is not None:
+        trades.append((entry, None))
+    rows = []
+    for e, x in trades:
+        seg = df["Close"].iloc[e:(x + 1 if x is not None else len(df))]
+        ep = seg.iloc[0]
+        xp = seg.iloc[-1]
+        rows.append({
+            "Buy signal": df.index[e], "Buy price": ep,
+            "Sell signal": df.index[x] if x is not None else pd.NaT,
+            "Sell price": xp if x is not None else np.nan,
+            "Status": "Closed" if x is not None else "Open",
+            "Bars held": len(seg) - 1,
+            "Gain (%)": (xp / ep - 1) * 100,
+            "Max gain (%)": (seg.max() / ep - 1) * 100,
+            "Max dip (%)": (seg.min() / ep - 1) * 100,
+        })
+    return df, pd.DataFrame(rows)
+
+
+def ema_signal_summary(df, trades):
+    """Headline numbers for one ticker's signals."""
+    out = {"Signals": len(trades)}
+    if len(trades):
+        g = trades["Gain (%)"]
+        out.update({
+            "Winners": int((g > 0).sum()), "Average gain (%)": g.mean(),
+            "Median gain (%)": g.median(), "Average max gain (%)": trades["Max gain (%)"].mean(),
+            "Worst (%)": g.min(), "Best (%)": g.max()})
+    first = trades["Buy signal"].iloc[0] if len(trades) else df.index[0]
+    span = df[df.index >= first]
+    if len(span) > 1:
+        ret = span["Close"].pct_change().fillna(0)
+        strat = (1 + ret * span["Position"].shift(1).fillna(0)).prod() - 1
+        out["Strategy return (%)"] = strat * 100
+        out["Buy & hold return (%)"] = (span["Close"].iloc[-1] / span["Close"].iloc[0] - 1) * 100
+        out["Time invested (%)"] = span["Position"].mean() * 100
+    last = df.iloc[-1]
+    on = bool(last["Position"])
+    since = (trades["Buy signal"].iloc[-1] if on else
+             (trades["Sell signal"].dropna().iloc[-1] if len(trades) and trades["Sell signal"].notna().any() else pd.NaT))
+    out.update({
+        "Signal": "BUY" if on else "SELL",
+        "Since": since,
+        "Bars since": int((df.index > since).sum()) if pd.notna(since) else None,
+        "Price then": df.loc[since, "Close"] if pd.notna(since) else np.nan,
+        "Last close": last["Close"], "Last date": df.index[-1],
+        "EMA gap (%)": (last["EMA fast"] / last["EMA slow"] - 1) * 100})
+    out["Change since (%)"] = (out["Last close"] / out["Price then"] - 1) * 100 \
+        if pd.notna(out["Price then"]) else np.nan
+    return out
+
+
+def ema_crossover(ticker, fast=13, slow=40, weekly=True, years=30, confirm=1,
+                  completed_only=True):
+    """Signals for one ticker -> (bars table, trades, summary)."""
+    end = _naive_utc_now().date()
+    start = end - timedelta(days=int(years * 365.25) + 7)
+    daily = _trim_to(_download_close_table([ticker], _to_date(start), _request_end(end)), end)[ticker].dropna()
+    if daily.empty:
+        raise DataUnavailable(f"Yahoo Finance returned no prices for {ticker}. Check the "
+                              "symbol (Indian stocks end in .NS, e.g. TCS.NS; Nifty 50 is ^NSEI).")
+    closes = _weekly(daily, completed_only) if weekly else daily
+    if len(closes) < 2 * slow + 5:
+        raise DataUnavailable(f"{ticker} has only {len(closes)} {'weeks' if weekly else 'days'} "
+                              f"of prices; the {slow}-bar EMA needs about {2 * slow} to settle. "
+                              "Pick more years or a shorter slow EMA.")
+    df, trades = ema_signal_table(closes, fast, slow, confirm)
+    return df, trades, ema_signal_summary(df, trades)
+
+
+def ema_scan(names, fast=13, slow=40, weekly=True, confirm=1, completed_only=True, years=6):
+    """Current signal for every symbol in {symbol: name}, newest signals first."""
+    end = _naive_utc_now().date()
+    start = end - timedelta(days=int(years * 365.25))
+    symbols = list(names)
+    table = pd.DataFrame()
+    for i in range(0, len(symbols), 100):
+        part = _download_close_table(symbols[i:i + 100], _to_date(start), _request_end(end))
+        table = part if table.empty else table.join(part, how="outer")
+    table = _trim_to(table, end)
+    rows = []
+    for s in symbols:
+        c = table[s].dropna() if s in table else pd.Series(dtype=float)
+        bars = _weekly(c, completed_only) if weekly else c
+        if len(bars) < 2 * slow + 5:
+            rows.append({"Name": names[s], "Symbol": s, "Signal": "No data"})
+            continue
+        df, trades = ema_signal_table(bars, fast, slow, confirm)
+        sm = ema_signal_summary(df, trades)
+        rows.append({"Name": names[s], "Symbol": s, "Signal": sm["Signal"],
+                     "Since": sm["Since"], "Bars since": sm["Bars since"],
+                     "Change since (%)": sm["Change since (%)"], "EMA gap (%)": sm["EMA gap (%)"],
+                     "Last close": sm["Last close"], "Last date": sm["Last date"]})
+    out = pd.DataFrame(rows)
+    if out.empty:
+        raise DataUnavailable("Yahoo Finance returned no prices for this list.")
+    if out["Signal"].eq("No data").all():
+        raise DataUnavailable("Yahoo Finance returned too little history for every symbol in this list.")
+    out["New"] = out["Bars since"].fillna(9999) <= 1
+    order = {"BUY": 0, "SELL": 1, "No data": 2}
+    return out.sort_values(["Bars since", "Signal"], key=lambda c: c.map(order) if c.name == "Signal"
+                           else c.fillna(9999)).reset_index(drop=True)
+
+
 def _monthly_close_table(symbols, start, end, chunk=100):
     """Monthly closes (dividend-adjusted) for many symbols, batched;
     rows = calendar months (Period), columns = symbols."""
