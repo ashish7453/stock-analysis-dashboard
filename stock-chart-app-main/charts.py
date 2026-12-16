@@ -211,6 +211,45 @@ def candles(ticker, data, height=640):
     return _base_layout(fig, f"{ticker}  ·  {first:%d %b %Y} – {last:%d %b %Y}  ·  {chg:+.2f}%", height)
 
 
+# --------------------------------------------------------- EMA crossover signals
+def ema_cross(df, trades, title, fast=13, slow=40, log_y=False, height=620):
+    """Close with the fast/slow EMAs, BUY (green up) and SELL (red down)
+    markers at each signal, and the time spent invested shaded green."""
+    if df is None or df.empty:
+        return None
+    fig = go.Figure()
+    for _, t in trades.iterrows():                         # invested stretches
+        x1 = t["Sell signal"] if pd.notna(t["Sell signal"]) else df.index[-1]
+        fig.add_vrect(x0=t["Buy signal"], x1=x1, fillcolor="rgba(46,160,67,0.10)",
+                      line_width=0, layer="below")
+    fig.add_trace(go.Scatter(x=df.index, y=df["Close"], name="Close",
+                             line=dict(color="#8b949e", width=1.4)))
+    fig.add_trace(go.Scatter(x=df.index, y=df["EMA fast"], name=f"{fast} EMA",
+                             line=dict(color="#f59e0b", width=2)))
+    fig.add_trace(go.Scatter(x=df.index, y=df["EMA slow"], name=f"{slow} EMA",
+                             line=dict(color="#3b82f6", width=2)))
+    if len(trades):
+        fig.add_trace(go.Scatter(
+            x=trades["Buy signal"], y=trades["Buy price"], mode="markers", name="BUY",
+            marker=dict(symbol="triangle-up", size=13, color="#16a34a",
+                        line=dict(color="white", width=1)),
+            hovertemplate="BUY %{x|%d %b %Y}<br>%{y:,.2f}<extra></extra>"))
+        sells = trades.dropna(subset=["Sell signal"])
+        fig.add_trace(go.Scatter(
+            x=sells["Sell signal"], y=sells["Sell price"], mode="markers", name="SELL",
+            marker=dict(symbol="triangle-down", size=13, color="#dc2626",
+                        line=dict(color="white", width=1)),
+            customdata=sells["Gain (%)"],
+            hovertemplate="SELL %{x|%d %b %Y}<br>%{y:,.2f}<br>trade %{customdata:+.1f}%<extra></extra>"))
+    if log_y:
+        fig.update_yaxes(type="log", dtick="D2", tickformat=",.0f")   # 1-2-5 labels only
+    fig.update_yaxes(title_text="Price")
+    fig.update_xaxes(showgrid=False)
+    fig.update_layout(hovermode="x unified",
+                      legend=dict(orientation="h", y=1.02, x=1, xanchor="right", yanchor="bottom"))
+    return _base_layout(fig, title, height)
+
+
 def apply_ink(fig, ink):
     """Make chart text solid black (light theme) or white (dark theme): titles,
     axis labels, legend, colour-bar labels and the value labels above bars.
