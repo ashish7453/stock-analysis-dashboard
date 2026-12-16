@@ -548,7 +548,7 @@ def page_home():
         ("📅 Seasonality", "Month-by-month return heatmap and win rates for any ticker"),
         ("🕯️ Candlestick Chart", "OHLC chart with volume for any Yahoo ticker"),
         ("🔎 Seasonality Finder", "Rank a stock list by how often each stock rose in a chosen month"),
-        ("📶 EMA Crossover Signals", "BUY/SELL signals from a fast/slow EMA cross (weekly 13/40 by default) for any ticker, with every past signal's result, or scan a whole list"),
+        ("📶 EMA Crossover Signals", "BUY/SELL signals from the best weekly EMA crossover rules (EMA 3/8 + MACD exit for Nifty, 3/8 for Nasdaq, 14/17 for Dow), a sell warning, and a backtest vs buy & hold; or scan a whole list"),
     ], columns=["Tool", "What it shows"]), hide_index=True, width="stretch")
 
 
@@ -876,13 +876,16 @@ def page_season_finder():
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
-def cached_ema(ticker, fast, slow, weekly, years, confirm, completed, version=core.CALC_VERSION):
-    return core.ema_crossover(ticker, fast, slow, weekly, years, confirm, completed)
+def cached_ema(ticker, fast, slow, weekly, years, confirm, completed, macd_exit, warn, cash, cost,
+               version=core.CALC_VERSION):
+    return core.ema_crossover(ticker, fast, slow, weekly, years, confirm, completed,
+                              macd_exit, warn, cash, cost)
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
-def cached_ema_scan(names, fast, slow, weekly, confirm, completed, version=core.CALC_VERSION):
-    return core.ema_scan(names, fast, slow, weekly, confirm, completed)
+def cached_ema_scan(names, fast, slow, weekly, confirm, completed, macd_exit, warn,
+                    version=core.CALC_VERSION):
+    return core.ema_scan(names, fast, slow, weekly, confirm, completed, 4, macd_exit, warn)
 
 
 def _signal_badge(sig):
@@ -891,29 +894,52 @@ def _signal_badge(sig):
             f"border-radius:8px;font-size:1.4rem'>{sig}</span>")
 
 
+def _reading_style(v):
+    good = {"Bullish", "Above", "IN"}
+    bad = {"Bearish", "Below", "OUT", "ACTIVE"}
+    return ("color:#16a34a;font-weight:700" if v in good else
+            "color:#dc2626;font-weight:700" if v in bad else "")
+
+
+def _ema_rule(key, recommended):
+    """Strategy picker -> (rule dict, label). `recommended` is a preset name."""
+    names = list(core.EMA_PRESETS)
+    rec = f"Recommended: {recommended}"
+    choice = st.selectbox("Buy/sell rule", [rec] + names + [core.EMA_CUSTOM], key=f"{key}_rule",
+                          help="Presets come from a weekly backtest of thousands of EMA/SMA "
+                               "pairs on Nifty 50, Nasdaq and Dow. 'Recommended' picks the "
+                               "best one for the ticker or list you chose.")
+    name = recommended if choice == rec else choice
+    if name == core.EMA_CUSTOM:
+        c = st.columns(4)
+        fast = int(c[0].number_input("Fast EMA", 2, 200, 3, key=f"{key}_fast"))
+        slow = int(c[1].number_input("Slow EMA", 3, 400, 8, key=f"{key}_slow"))
+        macd_exit = c[2].checkbox("Also sell on a MACD bearish cross", False, key=f"{key}_macd",
+                                  help="Sell on whichever comes first: the EMA cross down or a "
+                                       "MACD (12,26,9) bearish cross.")
+        wp = c[3].selectbox("Sell warning pair", ["EMA 5/15", "EMA 3/8", "None"], key=f"{key}_warn")
+        warn = None if wp == "None" else tuple(int(x) for x in wp[4:].split("/"))
+        return dict(fast=fast, slow=slow, macd_exit=macd_exit, warn=warn,
+                    tested="Custom rule: not one of the tested presets."), "Custom"
+    return dict(core.EMA_PRESETS[name]), name
+
+
+def _rule_text(r):
+    sell = f"EMA {r['fast']} crosses below EMA {r['slow']}" + (
+        ", or a weekly MACD (12,26,9) bearish cross, whichever comes first" if r["macd_exit"] else "")
+    warn = (f" **Sell warning:** EMA {r['warn'][0]}/{r['warn'][1]} crosses down while the close is "
+            "below its 40-bar EMA." if r["warn"] else "")
+    return f"**Buy:** EMA {r['fast']} crosses above EMA {r['slow']}. **Sell:** {sell}.{warn}"
+
+
 def page_ema():
     st.header("EMA Crossover Signals")
-    st.caption("A trend-following signal: **BUY** when the fast EMA (exponential moving "
-               "average of closes) crosses above the slow EMA, **SELL** when it crosses back "
-               "below. The default, weekly 13/40, has caught the long trends in Nifty 50 and "
-               "Nasdaq, but gives false signals in slow, sideways markets; raise *Confirm bars* "
-               "to wait until a cross holds. A historical test, not investment advice.")
+    st.caption("BUY and SELL signals from moving-average crossovers on weekly closes, using the "
+               "best rules from a backtest of Nifty 50 (1998–2026), Nasdaq (1975–2026) and Dow "
+               "(1995–2026): fast EMA 3/8 worked best on Nifty and Nasdaq, with a MACD exit "
+               "adding value on Nifty; on the Dow no crossover beat buy and hold. "
+               "A historical test, not investment advice.")
     mode = st.radio("Show", ["One chart", "Scan a list"], horizontal=True, key="ema_mode")
-    c = st.columns(5)
-    weekly = c[0].selectbox("Bars", ["Weekly", "Daily"], key="ema_tf") == "Weekly"
-    fast = int(c[1].number_input("Fast EMA", 2, 200, 13, key="ema_fast"))
-    slow = int(c[2].number_input("Slow EMA", 3, 400, 40, key="ema_slow"))
-    confirm = int(c[3].number_input(
-        "Confirm bars", 1, 10, 1, key="ema_confirm",
-        help="1 = act on the bar the EMAs cross. 2 or more = act only once the cross has "
-             "held that many bars in a row: later entries, but fewer false signals."))
-    completed = c[4].toggle("Completed bars only", True, key="ema_done",
-                            help="Leave out the bar still forming (this week, or today), "
-                                 "so a signal never appears and then disappears.")
-    if fast >= slow:
-        st.error("The fast EMA must be shorter than the slow EMA.")
-        return
-    unit = "weeks" if weekly else "days"
 
     if mode == "One chart":
         c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
@@ -923,100 +949,160 @@ def page_ema():
                                     "Indian stocks end in .NS, e.g. TCS.NS").strip().upper()
         years = int(c2.number_input("Years of history", 2, 60, 30, key="ema_years"))
         log_y = c3.checkbox("Log scale", True, key="ema_log")
-        args = (ticker, fast, slow, weekly, years, confirm, completed)
+        rule, rule_name = _ema_rule("ema", core.ema_preset_for(ticker))
+        default_cash = core.ema_cash_rate_for(ticker)
+    else:
+        src = st.selectbox("List", list(core.EMA_SCAN_LISTS) +
+                           ["A stock list (Nifty 50, Nasdaq-100, Dow, your CSV)"], key="ema_list")
+        if src in core.EMA_SCAN_LISTS:
+            names, list_name = core.EMA_SCAN_LISTS[src], src
+        else:
+            names, list_name = finder_stock_list("ema")
+            if not names:
+                return
+        indian = sum(core._is_indian(s) for s in names) > len(names) / 2
+        rule, rule_name = _ema_rule("emas", "Nifty best: EMA 3/8, sell on 3/8 or MACD" if indian
+                                    else "Nasdaq best: EMA 3/8")
+        default_cash = 6.0 if indian else 3.0
+    st.markdown(_rule_text(rule))
+    st.caption(f"Tested: {rule['tested']}")
+
+    with st.expander("Settings"):
+        c = st.columns(5)
+        weekly = c[0].selectbox("Bars", ["Weekly", "Daily"], key="ema_tf",
+                                help="The rules were tested on weekly bars.") == "Weekly"
+        confirm = int(c[1].number_input(
+            "Confirm bars", 1, 10, 1, key="ema_confirm",
+            help="1 = act on the bar the EMAs cross. 2+ = act once the cross has held that "
+                 "many bars: fewer false signals, later entries."))
+        completed = c[2].toggle("Completed bars only", True, key="ema_done",
+                                help="Leave out the bar still forming (this week, or today).")
+        cash = float(c[3].number_input("Interest on cash, % a year", 0.0, 15.0, default_cash, 0.5,
+                                       key=f"ema_cash_{default_cash}",
+                                       help="Earned while out of the market. The report used "
+                                            "6% for India and 3% for the US."))
+        cost = float(c[4].number_input("Cost per buy or sell, %", 0.0, 2.0, 0.1, 0.05, key="ema_cost"))
+    if rule["fast"] >= rule["slow"]:
+        st.error("The fast EMA must be shorter than the slow EMA.")
+        return
+    unit = "weeks" if weekly else "days"
+    warn = tuple(rule["warn"]) if rule["warn"] else None
+
+    if mode == "One chart":
+        args = (ticker, rule["fast"], rule["slow"], weekly, years, confirm, completed,
+                rule["macd_exit"], warn, cash, cost)
         if st.button("Show signals", type="primary"):
             st.session_state["ema_run"] = args
         if st.session_state.get("ema_run") != args or not ticker:
             return
         with st.spinner(f"Downloading {years} years of {ticker}..."):
             try:
-                df, trades, sm = cached_ema(*args, version=core.CALC_VERSION)
+                df, trades, sm, status, curves, stats, period = cached_ema(*args, version=core.CALC_VERSION)
             except Exception as e:
                 st.error(str(e))
                 return
         name = next((n.get(ticker) for n in core.EMA_SCAN_LISTS.values() if ticker in n), None)
         label = f"{name} ({ticker})" if name else ticker
-        since = f"{sm['Since']:%d %b %Y}" if pd.notna(sm["Since"]) else "the start"
         st.markdown(f"#### {label}: {_signal_badge(sm['Signal'])}", unsafe_allow_html=True)
-        m = st.columns(4)
-        m[0].metric("Signal since", since,
-                    help=f"Close then: {sm['Price then']:,.2f}" if pd.notna(sm["Price then"]) else None)
-        m[1].metric(f"{unit.title()} since", sm["Bars since"] if sm["Bars since"] is not None else "–")
-        m[2].metric("Change since signal", f"{sm['Change since (%)']:+.2f}%"
-                    if pd.notna(sm["Change since (%)"]) else "–")
-        m[3].metric(f"{fast} EMA vs {slow} EMA", f"{sm['EMA gap (%)']:+.2f}%",
-                    help="How far the fast EMA is above (+) or below (−) the slow one. "
-                         "Near 0 means a cross may be close.")
-        if abs(sm["EMA gap (%)"]) < 0.5:
-            st.warning(f"The two EMAs are within {abs(sm['EMA gap (%)']):.2f}% of each other: "
-                       "a cross could come soon.")
         st.caption(f"Last {'completed week' if weekly and completed else 'bar'}: "
-                   f"{sm['Last date']:%d %b %Y}, close {sm['Last close']:,.2f}")
-        show_chart(charts.ema_cross(df, trades, f"{label}: {'weekly' if weekly else 'daily'} "
-                                    f"{fast}/{slow} EMA crossover", fast, slow, log_y))
+                   f"{sm['Last date']:%d %b %Y}, close {sm['Last close']:,.2f}. Rule: {rule_name}.")
+        left, right = st.columns([3, 2])
+        with left:
+            st.dataframe(status.style.map(_reading_style, subset=["Reading"]),
+                         hide_index=True, width="stretch")
+        with right:
+            since = f"{sm['Since']:%d %b %Y}" if pd.notna(sm["Since"]) else "the start"
+            right.metric("Signal since", since,
+                         help=f"Close then: {sm['Price then']:,.2f}" if pd.notna(sm["Price then"]) else None)
+            right.metric("Change since signal", f"{sm['Change since (%)']:+.2f}%"
+                         if pd.notna(sm["Change since (%)"]) else "–",
+                         delta=f"{sm['Bars since']} {unit} ago" if sm["Bars since"] is not None else None,
+                         delta_color="off")
+        if status["Reading"].eq("ACTIVE").any():
+            st.warning("Sell warning is active: a fast bearish cross happened while the close was "
+                       "below its 40-bar EMA. In the backtest this was the most reliable warning of "
+                       "a further fall on Nifty and Nasdaq (not on the Dow).")
+        if abs(sm["EMA gap (%)"]) < 0.5:
+            st.info(f"EMA {rule['fast']} and EMA {rule['slow']} are within "
+                    f"{abs(sm['EMA gap (%)']):.2f}% of each other: a cross could come soon.")
+        show_chart(charts.ema_cross(df, trades, f"{label}: {'weekly' if weekly else 'daily'} EMA "
+                                    f"{rule['fast']}/{rule['slow']}" + (" + MACD exit" if rule["macd_exit"] else ""),
+                                    rule["fast"], rule["slow"], log_y))
         if not len(trades):
             st.info("No signals in this period.")
             return
-        st.subheader("How past signals did")
+
+        st.subheader("How following the signals did")
+        st.caption(f"{period[0]:%b %Y} – {period[1]:%b %Y}. Trades at the close of the signal "
+                   f"{'week' if weekly else 'day'}, {cost:g}% cost per buy or sell, {cash:g}% a year on "
+                   "cash while out. Price only (no dividends), before taxes.")
         k = st.columns(4)
-        k[0].metric("Signals", sm["Signals"], help="BUY signals, including one still open")
-        k[1].metric("Ended in a gain", f"{sm['Winners']} of {sm['Signals']}")
-        k[2].metric("Average / median gain", f"{sm['Average gain (%)']:+.1f}% / {sm['Median gain (%)']:+.1f}%")
-        k[3].metric("Average highest gain", f"{sm['Average max gain (%)']:+.1f}%",
-                    help="The best point reached during each signal, on average")
-        if "Strategy return (%)" in sm:
-            k = st.columns(3)
-            k[0].metric("Following every signal", f"{sm['Strategy return (%)']:+,.0f}%")
-            k[1].metric("Buy and hold, same period", f"{sm['Buy & hold return (%)']:+,.0f}%")
-            k[2].metric("Time invested", f"{sm['Time invested (%)']:.0f}%")
-        view = trades.copy()
-        view = view.rename(columns={"Bars held": f"{unit.title()} held"})
+        s_, b_ = stats.loc["Signals"], stats.loc["Buy & hold"]
+        k[0].metric("Annual return", f"{s_['Annual return (%)']:.1f}%",
+                    f"{s_['Annual return (%)'] - b_['Annual return (%)']:+.1f} vs buy & hold "
+                    f"({b_['Annual return (%)']:.1f}%)")
+        k[1].metric("Worst fall", f"{s_['Worst fall (%)']:.1f}%",
+                    f"buy & hold {b_['Worst fall (%)']:.1f}%", delta_color="off")
+        k[2].metric("Last 10 years, a year", f"{s_['Last 10 years, a year (%)']:.1f}%",
+                    f"{s_['Last 10 years, a year (%)'] - b_['Last 10 years, a year (%)']:+.1f} vs buy & hold")
+        k[3].metric("Trades / winners", f"{sm['Signals']} / {sm['Winners'] / sm['Signals']:.0%}",
+                    f"avg win {sm['Average win (%)']:+.1f}%, loss {sm['Average loss (%)']:+.1f}%"
+                    if pd.notna(sm.get("Average loss (%)")) and pd.notna(sm.get("Average win (%)")) else None,
+                    delta_color="off")
+        show_chart(charts.equity_curves(curves, f"{label}: growth of 1, signals vs buy & hold"))
+        st.dataframe(stats.round(1), width="stretch", column_config={
+            c: st.column_config.NumberColumn(format="%.1f%%") for c in stats.columns})
+
+        st.subheader("Every signal")
+        view = trades.rename(columns={"Bars held": f"{unit.title()} held"}).iloc[::-1]
         pct = st.column_config.NumberColumn(format="%+.1f%%")
-        st.dataframe(view.iloc[::-1], hide_index=True, width="stretch", column_config={
+        st.dataframe(view, hide_index=True, width="stretch", column_config={
             "Buy signal": st.column_config.DateColumn(format="DD MMM YYYY"),
             "Sell signal": st.column_config.DateColumn(format="DD MMM YYYY"),
             "Buy price": st.column_config.NumberColumn(format="%,.2f"),
             "Sell price": st.column_config.NumberColumn(format="%,.2f"),
             "Gain (%)": pct, "Max gain (%)": pct, "Max dip (%)": pct})
         out = io.BytesIO()
-        trades.to_excel(out, index=False)
-        st.download_button("Download Excel", out.getvalue(), f"ema_{fast}_{slow}_{ticker}.xlsx",
+        with pd.ExcelWriter(out) as xw:
+            trades.to_excel(xw, sheet_name="Signals", index=False)
+            stats.to_excel(xw, sheet_name="Results")
+            status.to_excel(xw, sheet_name="Status now", index=False)
+        st.download_button("Download Excel", out.getvalue(),
+                           f"ema_{rule['fast']}_{rule['slow']}_{ticker}.xlsx",
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        st.caption("Gains are price changes from the close of the signal bar to the close of "
-                   "the exit bar, before costs and taxes. Past signals don't guarantee future ones.")
+        st.caption("Thousands of rules were tested to find these presets, so part of their past "
+                   "edge is luck, and the edge has shrunk in recent years. Past signals don't "
+                   "guarantee future ones.")
         return
 
     # ---- scan a list
-    src = st.selectbox("List", list(core.EMA_SCAN_LISTS) + ["A stock list (Nifty 50, Nasdaq-100, Dow, your CSV)"],
-                       key="ema_list")
-    if src in core.EMA_SCAN_LISTS:
-        names, list_name = core.EMA_SCAN_LISTS[src], src
-    else:
-        names, list_name = finder_stock_list("ema")
-        if not names:
-            return
-    args = (tuple(names), fast, slow, weekly, confirm, completed)
+    args = (tuple(names), rule["fast"], rule["slow"], weekly, confirm, completed,
+            rule["macd_exit"], warn)
     if st.button("Scan", type="primary"):
         st.session_state["ema_scan_run"] = args
     if st.session_state.get("ema_scan_run") != args:
         return
     with st.spinner(f"Checking {len(names)} symbols..."):
         try:
-            df = cached_ema_scan(dict(names), fast, slow, weekly, confirm, completed,
-                                 version=core.CALC_VERSION)
+            df = cached_ema_scan(dict(names), *args[1:], version=core.CALC_VERSION)
         except Exception as e:
             st.error(str(e))
             return
-    m = st.columns(3)
+    m = st.columns(4)
     m[0].metric("BUY", int((df["Signal"] == "BUY").sum()))
     m[1].metric("SELL", int((df["Signal"] == "SELL").sum()))
     m[2].metric(f"New in the last {'2 weeks' if weekly else '2 days'}", int(df["New"].sum()))
-    st.caption(f"{list_name}: {'weekly' if weekly else 'daily'} {fast}/{slow} EMA. Newest "
-               f"signals first. *{unit.title()} since* counts bars after the signal bar.")
+    m[3].metric("Sell warnings active", int((df.get("Sell warning", pd.Series(dtype=str)) == "ACTIVE").sum()))
+    st.caption(f"{list_name}, rule: {rule_name}. Newest signals first. "
+               f"*{unit.title()} since* counts bars after the signal bar.")
     view = df.rename(columns={"Bars since": f"{unit.title()} since"}).drop(columns=["New"])
-    st.dataframe(view.style.map(
-        lambda v: f"color:{'#16a34a' if v == 'BUY' else '#dc2626' if v == 'SELL' else ''};font-weight:700",
-        subset=["Signal"]), hide_index=True, width="stretch", column_config={
+    sig_style = lambda v: (f"color:{'#16a34a' if v == 'BUY' else '#dc2626' if v == 'SELL' else ''};"
+                           "font-weight:700")
+    styled = view.style.map(sig_style, subset=["Signal"])
+    extra = [c for c in ("MACD", "vs 40-bar EMA", "Sell warning") if c in view]
+    if extra:
+        styled = styled.map(_reading_style, subset=extra)
+    st.dataframe(styled, hide_index=True, width="stretch", column_config={
         "Since": st.column_config.DateColumn(format="DD MMM YYYY"),
         "Last date": st.column_config.DateColumn(format="DD MMM YYYY"),
         f"{unit.title()} since": st.column_config.NumberColumn(format="%d"),
@@ -1025,9 +1111,10 @@ def page_ema():
         "Last close": st.column_config.NumberColumn(format="%,.2f")})
     out = io.BytesIO()
     df.to_excel(out, index=False)
-    st.download_button("Download Excel", out.getvalue(), f"ema_scan_{fast}_{slow}.xlsx",
+    st.download_button("Download Excel", out.getvalue(), f"ema_scan_{rule['fast']}_{rule['slow']}.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    st.caption("Open *One chart* with a symbol from this table to see its full signal history.")
+    st.caption("Open *One chart* with a symbol from this table to see its full signal history "
+               "and backtest.")
 
 
 def page_candle():
