@@ -547,6 +547,8 @@ def page_home():
         ("💱 Currencies vs USD", "16 currencies' moves against the US dollar over a date range"),
         ("📅 Seasonality", "Month-by-month return heatmap and win rates for any ticker"),
         ("🕯️ Candlestick Chart", "OHLC chart with volume for any Yahoo ticker"),
+        ("🔎 Seasonality Finder", "Rank a stock list by how often each stock rose in a chosen month"),
+        ("📶 EMA Crossover Signals", "BUY/SELL signals from a fast/slow EMA cross (weekly 13/40 by default) for any ticker, with every past signal's result, or scan a whole list"),
     ], columns=["Tool", "What it shows"]), hide_index=True, width="stretch")
 
 
@@ -873,6 +875,161 @@ def page_season_finder():
                                     if c not in ("Month", "Positive", "Negative")})
 
 
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def cached_ema(ticker, fast, slow, weekly, years, confirm, completed, version=core.CALC_VERSION):
+    return core.ema_crossover(ticker, fast, slow, weekly, years, confirm, completed)
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def cached_ema_scan(names, fast, slow, weekly, confirm, completed, version=core.CALC_VERSION):
+    return core.ema_scan(names, fast, slow, weekly, confirm, completed)
+
+
+def _signal_badge(sig):
+    col = {"BUY": "#16a34a", "SELL": "#dc2626"}.get(sig, "#6b7280")
+    return (f"<span style='background:{col};color:white;font-weight:700;padding:4px 14px;"
+            f"border-radius:8px;font-size:1.4rem'>{sig}</span>")
+
+
+def page_ema():
+    st.header("EMA Crossover Signals")
+    st.caption("A trend-following signal: **BUY** when the fast EMA (exponential moving "
+               "average of closes) crosses above the slow EMA, **SELL** when it crosses back "
+               "below. The default, weekly 13/40, has caught the long trends in Nifty 50 and "
+               "Nasdaq, but gives false signals in slow, sideways markets; raise *Confirm bars* "
+               "to wait until a cross holds. A historical test, not investment advice.")
+    mode = st.radio("Show", ["One chart", "Scan a list"], horizontal=True, key="ema_mode")
+    c = st.columns(5)
+    weekly = c[0].selectbox("Bars", ["Weekly", "Daily"], key="ema_tf") == "Weekly"
+    fast = int(c[1].number_input("Fast EMA", 2, 200, 13, key="ema_fast"))
+    slow = int(c[2].number_input("Slow EMA", 3, 400, 40, key="ema_slow"))
+    confirm = int(c[3].number_input(
+        "Confirm bars", 1, 10, 1, key="ema_confirm",
+        help="1 = act on the bar the EMAs cross. 2 or more = act only once the cross has "
+             "held that many bars in a row: later entries, but fewer false signals."))
+    completed = c[4].toggle("Completed bars only", True, key="ema_done",
+                            help="Leave out the bar still forming (this week, or today), "
+                                 "so a signal never appears and then disappears.")
+    if fast >= slow:
+        st.error("The fast EMA must be shorter than the slow EMA.")
+        return
+    unit = "weeks" if weekly else "days"
+
+    if mode == "One chart":
+        c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
+        ticker = c1.text_input("Yahoo ticker", "^NSEI", key="ema_ticker",
+                               help="^NSEI = Nifty 50, ^NSEBANK = Nifty Bank, ^BSESN = Sensex, "
+                                    "^IXIC = Nasdaq, ^DJI = Dow, ^GSPC = S&P 500; "
+                                    "Indian stocks end in .NS, e.g. TCS.NS").strip().upper()
+        years = int(c2.number_input("Years of history", 2, 60, 30, key="ema_years"))
+        log_y = c3.checkbox("Log scale", True, key="ema_log")
+        args = (ticker, fast, slow, weekly, years, confirm, completed)
+        if st.button("Show signals", type="primary"):
+            st.session_state["ema_run"] = args
+        if st.session_state.get("ema_run") != args or not ticker:
+            return
+        with st.spinner(f"Downloading {years} years of {ticker}..."):
+            try:
+                df, trades, sm = cached_ema(*args, version=core.CALC_VERSION)
+            except Exception as e:
+                st.error(str(e))
+                return
+        name = next((n.get(ticker) for n in core.EMA_SCAN_LISTS.values() if ticker in n), None)
+        label = f"{name} ({ticker})" if name else ticker
+        since = f"{sm['Since']:%d %b %Y}" if pd.notna(sm["Since"]) else "the start"
+        st.markdown(f"#### {label}: {_signal_badge(sm['Signal'])}", unsafe_allow_html=True)
+        m = st.columns(4)
+        m[0].metric("Signal since", since,
+                    help=f"Close then: {sm['Price then']:,.2f}" if pd.notna(sm["Price then"]) else None)
+        m[1].metric(f"{unit.title()} since", sm["Bars since"] if sm["Bars since"] is not None else "–")
+        m[2].metric("Change since signal", f"{sm['Change since (%)']:+.2f}%"
+                    if pd.notna(sm["Change since (%)"]) else "–")
+        m[3].metric(f"{fast} EMA vs {slow} EMA", f"{sm['EMA gap (%)']:+.2f}%",
+                    help="How far the fast EMA is above (+) or below (−) the slow one. "
+                         "Near 0 means a cross may be close.")
+        if abs(sm["EMA gap (%)"]) < 0.5:
+            st.warning(f"The two EMAs are within {abs(sm['EMA gap (%)']):.2f}% of each other: "
+                       "a cross could come soon.")
+        st.caption(f"Last {'completed week' if weekly and completed else 'bar'}: "
+                   f"{sm['Last date']:%d %b %Y}, close {sm['Last close']:,.2f}")
+        show_chart(charts.ema_cross(df, trades, f"{label}: {'weekly' if weekly else 'daily'} "
+                                    f"{fast}/{slow} EMA crossover", fast, slow, log_y))
+        if not len(trades):
+            st.info("No signals in this period.")
+            return
+        st.subheader("How past signals did")
+        k = st.columns(4)
+        k[0].metric("Signals", sm["Signals"], help="BUY signals, including one still open")
+        k[1].metric("Ended in a gain", f"{sm['Winners']} of {sm['Signals']}")
+        k[2].metric("Average / median gain", f"{sm['Average gain (%)']:+.1f}% / {sm['Median gain (%)']:+.1f}%")
+        k[3].metric("Average highest gain", f"{sm['Average max gain (%)']:+.1f}%",
+                    help="The best point reached during each signal, on average")
+        if "Strategy return (%)" in sm:
+            k = st.columns(3)
+            k[0].metric("Following every signal", f"{sm['Strategy return (%)']:+,.0f}%")
+            k[1].metric("Buy and hold, same period", f"{sm['Buy & hold return (%)']:+,.0f}%")
+            k[2].metric("Time invested", f"{sm['Time invested (%)']:.0f}%")
+        view = trades.copy()
+        view = view.rename(columns={"Bars held": f"{unit.title()} held"})
+        pct = st.column_config.NumberColumn(format="%+.1f%%")
+        st.dataframe(view.iloc[::-1], hide_index=True, width="stretch", column_config={
+            "Buy signal": st.column_config.DateColumn(format="DD MMM YYYY"),
+            "Sell signal": st.column_config.DateColumn(format="DD MMM YYYY"),
+            "Buy price": st.column_config.NumberColumn(format="%,.2f"),
+            "Sell price": st.column_config.NumberColumn(format="%,.2f"),
+            "Gain (%)": pct, "Max gain (%)": pct, "Max dip (%)": pct})
+        out = io.BytesIO()
+        trades.to_excel(out, index=False)
+        st.download_button("Download Excel", out.getvalue(), f"ema_{fast}_{slow}_{ticker}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.caption("Gains are price changes from the close of the signal bar to the close of "
+                   "the exit bar, before costs and taxes. Past signals don't guarantee future ones.")
+        return
+
+    # ---- scan a list
+    src = st.selectbox("List", list(core.EMA_SCAN_LISTS) + ["A stock list (Nifty 50, Nasdaq-100, Dow, your CSV)"],
+                       key="ema_list")
+    if src in core.EMA_SCAN_LISTS:
+        names, list_name = core.EMA_SCAN_LISTS[src], src
+    else:
+        names, list_name = finder_stock_list("ema")
+        if not names:
+            return
+    args = (tuple(names), fast, slow, weekly, confirm, completed)
+    if st.button("Scan", type="primary"):
+        st.session_state["ema_scan_run"] = args
+    if st.session_state.get("ema_scan_run") != args:
+        return
+    with st.spinner(f"Checking {len(names)} symbols..."):
+        try:
+            df = cached_ema_scan(dict(names), fast, slow, weekly, confirm, completed,
+                                 version=core.CALC_VERSION)
+        except Exception as e:
+            st.error(str(e))
+            return
+    m = st.columns(3)
+    m[0].metric("BUY", int((df["Signal"] == "BUY").sum()))
+    m[1].metric("SELL", int((df["Signal"] == "SELL").sum()))
+    m[2].metric(f"New in the last {'2 weeks' if weekly else '2 days'}", int(df["New"].sum()))
+    st.caption(f"{list_name}: {'weekly' if weekly else 'daily'} {fast}/{slow} EMA. Newest "
+               f"signals first. *{unit.title()} since* counts bars after the signal bar.")
+    view = df.rename(columns={"Bars since": f"{unit.title()} since"}).drop(columns=["New"])
+    st.dataframe(view.style.map(
+        lambda v: f"color:{'#16a34a' if v == 'BUY' else '#dc2626' if v == 'SELL' else ''};font-weight:700",
+        subset=["Signal"]), hide_index=True, width="stretch", column_config={
+        "Since": st.column_config.DateColumn(format="DD MMM YYYY"),
+        "Last date": st.column_config.DateColumn(format="DD MMM YYYY"),
+        f"{unit.title()} since": st.column_config.NumberColumn(format="%d"),
+        "Change since (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+        "EMA gap (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+        "Last close": st.column_config.NumberColumn(format="%,.2f")})
+    out = io.BytesIO()
+    df.to_excel(out, index=False)
+    st.download_button("Download Excel", out.getvalue(), f"ema_scan_{fast}_{slow}.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.caption("Open *One chart* with a symbol from this table to see its full signal history.")
+
+
 def page_candle():
     st.header("Candlestick Chart")
     c1, c2, c3 = st.columns([2, 1, 1])
@@ -909,6 +1066,7 @@ PAGES = {
     "💱 Currencies vs USD": page_currencies,
     "📅 Seasonality": page_seasonality,
     "🕯️ Candlestick Chart": page_candle,
+    "📶 EMA Crossover Signals": page_ema,
 }
 
 def _slug(name):
