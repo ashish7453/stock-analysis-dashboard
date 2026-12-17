@@ -92,7 +92,7 @@ def check_fresh(df, ok, what, need=0.7, of_all=False):
     left = df[~df.index.isin(good.index)]
     if len(left):
         log(f"  {what}: {len(good)} of {len(df)} have the day's data; left out: " +
-            ", ".join(f"{r['Symbol']} ({pd.Timestamp(r['Last Date']).date() if pd.notna(r.get('Last Date')) else 'no data'})"
+            ", ".join(f"{r.get('Symbol', r.get('Name'))} ({pd.Timestamp(r['Last Date']).date() if pd.notna(r.get('Last Date')) else 'no data'})"
                       for _, r in left.iterrows()))
     if len(good) < need * max(1, len(df) if of_all else len(d)):
         last = max((pd.Timestamp(x).date() for x in d["Last Date"]), default=None)
