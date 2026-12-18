@@ -1660,6 +1660,113 @@ def ema_scan(names, fast=3, slow=8, weekly=True, confirm=1, completed_only=True,
                            else c.fillna(9999)).reset_index(drop=True)
 
 
+# ------------------------------------------------ Stocks above 200 SMA (breadth)
+# Chartink's public "Stocks above 200 SMA" screener (cash segment: daily close
+# > SMA(close, 200)). Its "Backtest history" holds the last ~160 trading days
+# (about 9 months): for each day, every stock that passed, with its market-cap
+# group and sector - the same data as the CSV its Download button gives.
+
+CHARTINK_PAGE = "https://chartink.com/screener/stocks-above-200-sma-34"
+CHARTINK_ABOVE_200 = "( {cash} ( latest close > latest sma( latest close , 200 ) ) )"
+CHARTINK_HAS_200 = "( {cash} ( 200 days ago close > 0 ) )"     # stocks with 200+ days of prices
+
+
+def _chartink_backtest(clauses):
+    """POST Chartink's backtest for each scan clause -> {clause: long DataFrame
+    (Date, Symbol, Marketcapname, Sector)}. Raises DataUnavailable on failure."""
+    session, _ = _browser_session()
+    ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+    try:
+        page = session.get(CHARTINK_PAGE, headers={"User-Agent": ua}, timeout=20)
+        m = re.search(r'<meta name="csrf-token" content="([^"]+)"', page.text)
+        if page.status_code != 200 or not m:
+            raise ConnectionError(f"page answered {page.status_code}")
+        out = {}
+        for clause in clauses:
+            r = session.post("https://chartink.com/backtest/process",
+                             data={"scan_clause": clause}, timeout=60,
+                             headers={"User-Agent": ua, "X-CSRF-TOKEN": m.group(1),
+                                      "X-Requested-With": "XMLHttpRequest",
+                                      "Referer": CHARTINK_PAGE})
+            if r.status_code != 200:
+                raise ConnectionError(f"backtest answered {r.status_code}")
+            j = r.json()
+            times = j["metaData"][0]["tradeTimes"]
+            rows = []
+            for t, flat in zip(times, j["aggregatedStockList"]):
+                day = pd.Timestamp(t, unit="ms", tz="UTC").tz_convert("Asia/Kolkata").tz_localize(None).normalize()
+                rows += [(day, flat[i], flat[i + 1], flat[i + 2]) for i in range(0, len(flat) - 2, 3)]
+            out[clause] = pd.DataFrame(rows, columns=["Date", "Symbol", "Marketcapname", "Sector"])
+        return out
+    except Exception as e:
+        raise DataUnavailable(f"Could not get data from Chartink ({str(e)[:120]}). Download the CSV "
+                              f"from {CHARTINK_PAGE} (Backtest history -> Download) and upload it "
+                              "instead.") from None
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+
+
+def chartink_above_200(with_universe=False):
+    """(stocks above 200 SMA as a long table, stocks with 200+ days per day or None)."""
+    clauses = [CHARTINK_ABOVE_200] + ([CHARTINK_HAS_200] if with_universe else [])
+    got = _chartink_backtest(clauses)
+    uni = None
+    if with_universe:
+        u = got[CHARTINK_HAS_200]
+        uni = u.groupby("Date")["Symbol"].nunique() if not u.empty else None
+    return got[CHARTINK_ABOVE_200], uni
+
+
+def read_breadth_csv(df):
+    """Chartink's CSV ("Date","Symbol","Marketcapname","Sector") -> the same long table."""
+    df = df.rename(columns=lambda c: str(c).strip())
+    low = {c.lower(): c for c in df.columns}
+    if "date" not in low or "symbol" not in low:
+        raise DataUnavailable("The CSV needs 'Date' and 'Symbol' columns, like Chartink's "
+                              "backtest download.")
+    out = pd.DataFrame({
+        "Date": pd.to_datetime(df[low["date"]].astype(str).str.strip(), dayfirst=True, errors="coerce"),
+        "Symbol": df[low["symbol"]].astype(str).str.strip(),
+        "Marketcapname": df[low["marketcapname"]] if "marketcapname" in low else "n/a",
+        "Sector": df[low["sector"]] if "sector" in low else "n/a"})
+    out = out.dropna(subset=["Date"])
+    if out.empty:
+        raise DataUnavailable("No dates could be read from the CSV (expected DD-MM-YYYY).")
+    return out
+
+
+def breadth_daily(long_df, total=2405, universe=None):
+    """Per-day Count of stocks above the 200 SMA and Pct of `total` (a fixed
+    number) or of `universe` (a per-day count Series)."""
+    daily = long_df.groupby("Date")["Symbol"].nunique().sort_index().rename("Count").to_frame()
+    if universe is not None:
+        daily["Total"] = universe.reindex(daily.index).ffill().bfill()
+    else:
+        daily["Total"] = float(total)
+    daily["Pct"] = daily["Count"] / daily["Total"] * 100
+    return daily
+
+
+def breadth_groups(long_df, col, day=None, ago=None):
+    """Stocks above the 200 SMA per group (market cap or sector) on `day`,
+    with the change since `ago` trading days earlier."""
+    days = sorted(long_df["Date"].unique())
+    day = pd.Timestamp(day) if day is not None else days[-1]
+    now = long_df[long_df["Date"] == day].groupby(col)["Symbol"].nunique()
+    out = now.rename("Above 200 SMA").to_frame()
+    if ago:
+        i = days.index(day)
+        if i - ago >= 0:
+            then = long_df[long_df["Date"] == days[i - ago]].groupby(col)["Symbol"].nunique()
+            out[f"Change vs {ago} days ago"] = out["Above 200 SMA"] - then.reindex(out.index).fillna(0)
+    out["Share of all (%)"] = out["Above 200 SMA"] / out["Above 200 SMA"].sum() * 100
+    return out.sort_values("Above 200 SMA", ascending=False).rename_axis(col).reset_index()
+
+
 def _monthly_close_table(symbols, start, end, chunk=100):
     """Monthly closes (dividend-adjusted) for many symbols, batched;
     rows = calendar months (Period), columns = symbols."""
