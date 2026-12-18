@@ -547,6 +547,7 @@ def page_home():
         ("💱 Currencies vs USD", "16 currencies' moves against the US dollar over a date range"),
         ("📅 Seasonality", "Month-by-month return heatmap and win rates for any ticker"),
         ("🕯️ Candlestick Chart", "OHLC chart with volume for any Yahoo ticker"),
+        ("📈 Stocks Above 200 SMA", "Market breadth: count and % of Indian stocks above their 200-day SMA each day, from Chartink, by market cap and sector"),
         ("🔎 Seasonality Finder", "Rank a stock list by how often each stock rose in a chosen month"),
         ("📶 EMA Crossover Signals", "BUY/SELL signals from the best weekly EMA crossover rules (EMA 3/8 + MACD exit for Nifty, 3/8 for Nasdaq, 14/17 for Dow), a sell warning, and a backtest vs buy & hold; or scan a whole list"),
     ], columns=["Tool", "What it shows"]), hide_index=True, width="stretch")
@@ -1117,6 +1118,107 @@ def page_ema():
                "and backtest.")
 
 
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def cached_breadth_chartink(with_universe, version=core.CALC_VERSION):
+    return core.chartink_above_200(with_universe)
+
+
+def page_breadth():
+    st.header("Stocks Above 200 SMA")
+    st.caption("Market breadth: how many Indian stocks close above their 200-day simple moving "
+               "average, day by day, from Chartink's public "
+               f"[Stocks above 200 SMA]({core.CHARTINK_PAGE}) screener (cash segment, last ~9 "
+               "months). Above 50% = most stocks in long-term uptrends; a falling line while the "
+               "Nifty rises = a narrowing rally.")
+    c1, c2 = st.columns(2)
+    src = c1.radio("Data", ["Fetch from Chartink", "Upload Chartink CSV"], horizontal=True,
+                   key="br_src")
+    basis = c2.radio("Percentage of", ["A fixed number of companies",
+                                       "Stocks with 200+ days of prices that day"],
+                     horizontal=True, key="br_basis",
+                     help="Fixed: one total for every day (your 2,405). The other option counts, "
+                          "for each day, the stocks old enough to have a 200-day average "
+                          "(from Chartink), so new listings don't distort the percentage.")
+    fixed = basis.startswith("A fixed")
+    total = int(st.number_input("Total companies", 100, 10000, 2405, step=5, key="br_total")) \
+        if fixed else None
+
+    uni = None
+    if src == "Upload Chartink CSV":
+        st.caption(f"On [Chartink]({core.CHARTINK_PAGE}), scroll to *Backtest history* and click "
+                   "**Download**; the CSV has Date, Symbol, Marketcapname and Sector columns.")
+        up = st.file_uploader("Chartink CSV", type="csv", key="br_file")
+        if up is None:
+            return
+        try:
+            long = core.read_breadth_csv(pd.read_csv(up, encoding="utf-8-sig"))
+        except Exception as e:
+            st.error(str(e))
+            return
+        if not fixed:
+            try:
+                _, uni = cached_breadth_chartink(True, version=core.CALC_VERSION)
+            except Exception as e:
+                st.warning(f"{e} Using a fixed total of 2,405 instead.")
+                fixed, total = True, 2405
+    else:
+        with st.spinner("Getting the backtest history from Chartink..."):
+            try:
+                long, uni = cached_breadth_chartink(not fixed, version=core.CALC_VERSION)
+            except Exception as e:
+                st.error(str(e))
+                return
+    if long.empty:
+        st.warning("No rows in the data.")
+        return
+    daily = core.breadth_daily(long, total or 2405, None if fixed else uni)
+
+    last, d0 = daily.iloc[-1], daily.index[-1]
+    back = lambda n: daily.iloc[-1 - n] if len(daily) > n else daily.iloc[0]
+    m = st.columns(4)
+    m[0].metric(f"Latest ({d0:%d %b %Y})", f"{last['Pct']:.2f}%", f"{last['Count']:,.0f} stocks",
+                delta_color="off")
+    m[1].metric("1 week ago", f"{back(5)['Pct']:.2f}%", f"{last['Pct'] - back(5)['Pct']:+.2f} pts now")
+    m[2].metric("1 month ago", f"{back(21)['Pct']:.2f}%", f"{last['Pct'] - back(21)['Pct']:+.2f} pts now")
+    hi, lo = daily["Pct"].idxmax(), daily["Pct"].idxmin()
+    m[3].metric("Range in this period", f"{daily.loc[lo, 'Pct']:.1f}% – {daily.loc[hi, 'Pct']:.1f}%",
+                f"low {lo:%d %b}, high {hi:%d %b}", delta_color="off")
+
+    sub = (f"Total companies: {total:,}" if fixed else
+           f"Of stocks with 200+ days of prices ({daily['Total'].iloc[-1]:,.0f} on {d0:%d %b %Y})")
+    show_chart(charts.breadth_chart(daily, "Stocks Above 200 SMA: date-wise count & percentage",
+                                    f"{sub} · {daily.index[0]:%d %b %Y} – {d0:%d %b %Y} · Source: Chartink"))
+
+    has_mc = long["Marketcapname"].astype(str).ne("n/a").any()
+    has_sec = long["Sector"].astype(str).ne("n/a").any()
+    if has_mc:
+        st.subheader("By market cap")
+        show_chart(charts.breadth_by_group(long, "Marketcapname",
+                                           "Stocks above 200 SMA by market cap"))
+        st.dataframe(core.breadth_groups(long, "Marketcapname", ago=21), hide_index=True,
+                     width="stretch", column_config={
+                         "Marketcapname": "Market cap",
+                         "Change vs 21 days ago": st.column_config.NumberColumn(format="%+d"),
+                         "Share of all (%)": st.column_config.NumberColumn(format="%.1f%%")})
+    if has_sec:
+        st.subheader(f"By sector ({d0:%d %b %Y})")
+        st.dataframe(core.breadth_groups(long, "Sector", ago=21), hide_index=True, width="stretch",
+                     column_config={
+                         "Change vs 21 days ago": st.column_config.NumberColumn(format="%+d"),
+                         "Share of all (%)": st.column_config.NumberColumn(format="%.1f%%")})
+
+    out = io.BytesIO()
+    latest = long[long["Date"] == d0].sort_values(["Marketcapname", "Symbol"])
+    with pd.ExcelWriter(out) as xw:
+        daily.rename(columns={"Pct": "Percentage (%)"}).to_excel(xw, sheet_name="Daily")
+        latest.assign(Date=latest["Date"].dt.date).to_excel(xw, sheet_name=f"Stocks {d0:%d %b}",
+                                                            index=False)
+    st.download_button("Download Excel", out.getvalue(), f"stocks_above_200sma_{d0:%Y%m%d}.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.caption("For an Instagram image, pick an Instagram size under *Chart size* at the top, "
+               "then use the camera icon on the chart.")
+
+
 def page_candle():
     st.header("Candlestick Chart")
     c1, c2, c3 = st.columns([2, 1, 1])
@@ -1141,6 +1243,7 @@ PAGES = {
     "🇮🇳 BSE Indices (All, Date Range)": page_bse_all,
     "🇮🇳 BSE Sector Indices": page_bse,
     "🇮🇳 Stock List Ranking": page_stock_list,
+    "📈 Stocks Above 200 SMA": page_breadth,
     "🔎 Seasonality Finder": page_season_finder,
     "🌍 World Indices": page_world,
     "🌍 Global Indices (Date Range)": page_custom,
