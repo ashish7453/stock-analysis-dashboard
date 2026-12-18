@@ -279,6 +279,81 @@ def equity_curves(curves, title, height=420):
     return _base_layout(fig, title, height)
 
 
+# ------------------------------------------------ Stocks above 200 SMA (breadth)
+def breadth_chart(daily, title, subtitle="", height=640):
+    """Count (blue, left axis) and percentage (red, right axis) of stocks above
+    their 200-day SMA, with HIGHEST / LOWEST / LATEST call-outs."""
+    if daily is None or daily.empty:
+        return None
+    blue, red = "#1f77b4", "#d62728"
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=daily.index, y=daily["Count"], name="Number of companies",
+                             line=dict(color=blue, width=3.5),
+                             hovertemplate="%{x|%d %b %Y}: %{y:,} stocks<extra></extra>"))
+    fig.add_trace(go.Scatter(x=daily.index, y=daily["Pct"], name="Percentage (%)", yaxis="y2",
+                             line=dict(color=red, width=3.5),
+                             hovertemplate="%{x|%d %b %Y}: %{y:.2f}%<extra></extra>"))
+    fixed = daily["Total"].nunique() == 1
+    pad = (daily["Count"].max() - daily["Count"].min()) * 0.08 or 1
+    lo_c, hi_c = daily["Count"].min() - pad, daily["Count"].max() + pad
+    if fixed:            # same scale on both axes, so the two lines sit on top of each other
+        tot = daily["Total"].iloc[0]
+        y2 = [lo_c / tot * 100, hi_c / tot * 100]
+    else:
+        ppad = (daily["Pct"].max() - daily["Pct"].min()) * 0.08 or 1
+        y2 = [daily["Pct"].min() - ppad, daily["Pct"].max() + ppad]
+    fig.update_layout(
+        yaxis=dict(title=dict(text="Count", font=dict(color=blue)), range=[lo_c, hi_c],
+                   tickfont=dict(color=blue), showgrid=True),
+        yaxis2=dict(title=dict(text="Percentage (%)", font=dict(color=red)), range=y2,
+                    overlaying="y", side="right", tickfont=dict(color=red), showgrid=False,
+                    ticksuffix="%", tickformat=".0f"),
+        hovermode="x unified",
+        legend=dict(orientation="h", y=-0.12, x=0, xanchor="left"))
+    fig.update_xaxes(showgrid=False, dtick="M1", tickformat="%b<br>%Y")
+    hi_d, lo_d, last_d = daily["Pct"].idxmax(), daily["Pct"].idxmin(), daily.index[-1]
+    span = (daily.index[-1] - daily.index[0]) or pd.Timedelta(days=1)
+    side = lambda d: -110 if (d - daily.index[0]) / span > 0.55 else 110   # point boxes inwards
+    spots = [(hi_d, "HIGHEST", "#2ca02c", "#d9f7d9", side(hi_d), 45),
+             (lo_d, "LOWEST", red, "#fde2e2", side(lo_d), -45),
+             (last_d, "LATEST", "#ff7f0e", "#fff4d6", -80, -75)]
+    seen = set()
+    for d, label, col, bg, ax, ay in spots:
+        if d in seen and label == "LATEST":
+            ay = 70                                  # latest is also the high/low: move the box
+        seen.add(d)
+        pct = daily.loc[d, "Pct"]
+        fig.add_trace(go.Scatter(x=[d], y=[pct], yaxis="y2", mode="markers", showlegend=False,
+                                 hoverinfo="skip", marker=dict(size=12, color=col,
+                                                               line=dict(color="white", width=1.5))))
+        fig.add_annotation(x=d, y=pct, yref="y2", ax=ax, ay=ay, showarrow=True, arrowhead=2,
+                           arrowwidth=2.5, arrowcolor=col, bgcolor=bg, bordercolor="#333",
+                           borderwidth=1, borderpad=6,
+                           font=dict(size=13, color="#222"),
+                           text=f"<b>{label}</b><br><b>{pct:.2f}%</b><br>{d:%d %b %Y}")
+    full = f"{title}<br><sup>{subtitle}</sup>" if subtitle else title
+    return _base_layout(fig, full, height)
+
+
+def breadth_by_group(long_df, col, title, height=460):
+    """Daily count of stocks above the 200 SMA per group (e.g. market cap)."""
+    if long_df is None or long_df.empty:
+        return None
+    t = long_df.groupby(["Date", col])["Symbol"].nunique().unstack(col).fillna(0)
+    order = t.iloc[-1].sort_values(ascending=False).index
+    palette = ["#2563eb", "#16a34a", "#f59e0b", "#a855f7", "#ef4444", "#6b7280"]
+    fig = go.Figure()
+    for i, g in enumerate(order[:6]):
+        fig.add_trace(go.Scatter(x=t.index, y=t[g], name=str(g),
+                                 line=dict(width=2.5, color=palette[i % len(palette)]),
+                                 hovertemplate=f"{g}: %{{y:,}}<extra></extra>"))
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(title_text="Stocks above 200 SMA")
+    fig.update_layout(hovermode="x unified",
+                      legend=dict(orientation="h", y=1.02, x=1, xanchor="right", yanchor="bottom"))
+    return _base_layout(fig, title, height)
+
+
 def apply_ink(fig, ink):
     """Make chart text solid black (light theme) or white (dark theme): titles,
     axis labels, legend, colour-bar labels and the value labels above bars.
