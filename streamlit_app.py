@@ -526,8 +526,64 @@ def page_bse():
 
 
 # ===================================================================== pages
+# ------------------------------------------------------------ festive season
+def festive_season(day=None):
+    """20 Dec - 1 Jan (India time): show the Christmas banner and snowfall."""
+    day = day or today_ist()
+    return (day.month == 12 and day.day >= 20) or (day.month == 1 and day.day == 1)
+
+
+def festive_banner():
+    """Christmas / New Year banner plus light CSS snowfall on the home page. Pure
+    HTML + CSS (no scripts); the snow ignores clicks and stops for visitors who
+    ask their system for reduced motion. Switches itself off after 1 Jan."""
+    if not festive_season():
+        return
+    day = today_ist()
+    new_year = day.year + 1 if day.month == 12 else day.year
+    wish = ("Merry Christmas" if day.month == 12 and day.day <= 25 else "Season's Greetings")
+    rng = np.random.default_rng(2512)
+    flakes = "".join(
+        f'<span class="xm-flake" style="left:{rng.uniform(0, 100):.1f}vw;'
+        f'font-size:{rng.uniform(9, 20):.0f}px;opacity:{rng.uniform(0.45, 0.9):.2f};'
+        f'animation-duration:{rng.uniform(10, 20):.1f}s,{rng.uniform(3, 6):.1f}s;'
+        f'animation-delay:-{rng.uniform(0, 20):.1f}s,-{rng.uniform(0, 6):.1f}s">'
+        f'{"&#10052;" if i % 3 else "&#10053;"}</span>' for i in range(34))
+    lights = "".join(f'<i style="background:{c};animation-delay:{i * 0.25:.2f}s"></i>'
+                     for i, c in enumerate(["#ff4d4d", "#ffd54f", "#4caf50", "#4fc3f7"] * 6))
+    st.html(f"""<style>
+.xm-snow {{ position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 999990; }}
+.xm-flake {{ position: absolute; top: -5vh; color: #cfe3ff;
+  text-shadow: 0 0 2px rgba(40, 70, 120, .55);
+  animation-name: xm-fall, xm-sway; animation-timing-function: linear, ease-in-out;
+  animation-iteration-count: infinite, infinite; animation-direction: normal, alternate; }}
+@keyframes xm-fall {{ to {{ top: 105vh; }} }}
+@keyframes xm-sway {{ from {{ transform: translateX(-18px); }} to {{ transform: translateX(18px); }} }}
+.xm-banner {{ position: relative; border-radius: 14px; padding: 18px 22px 16px; margin: 4px 0 10px;
+  color: #fff; background: linear-gradient(115deg, #7f1d1d 0%, #b91c1c 45%, #166534 100%);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .18); overflow: hidden; }}
+.xm-banner h3 {{ margin: 0; padding: 0; color: #fff; font-size: 1.45rem; font-weight: 700; }}
+.xm-banner p {{ margin: 4px 0 0; color: #fde68a; font-size: .95rem; }}
+.xm-tree {{ position: absolute; right: 18px; top: 50%; transform: translateY(-50%);
+  font-size: 2.8rem; line-height: 1; }}
+.xm-lights {{ display: flex; gap: 9px; margin-top: 12px; }}
+.xm-lights i {{ width: 8px; height: 8px; border-radius: 50%; animation: xm-twinkle 1.5s infinite; }}
+@keyframes xm-twinkle {{ 0%, 100% {{ opacity: 1; box-shadow: 0 0 6px currentColor; }} 50% {{ opacity: .25; }} }}
+@media (max-width: 640px) {{ .xm-tree {{ display: none; }} .xm-banner h3 {{ font-size: 1.15rem; }} }}
+@media (prefers-reduced-motion: reduce) {{ .xm-snow {{ display: none; }} .xm-lights i {{ animation: none; }} }}
+</style>
+<div class="xm-snow" aria-hidden="true">{flakes}</div>
+<div class="xm-banner">
+  <span class="xm-tree" aria-hidden="true">&#127876;</span>
+  <h3>{wish} &amp; a Happy New Year {new_year}!</h3>
+  <p>Season's greetings from rscreener.com. Wishing you a joyful holiday and green charts ahead.</p>
+  <div class="xm-lights" aria-hidden="true">{lights}</div>
+</div>""")
+
+
 def page_home():
     st.title("Analysis Dashboard")
+    festive_banner()
     st.caption("Pick a tool from the Tool menu above.")
     st.dataframe(pd.DataFrame([
         ("🇮🇳 Nifty 50 Stock Performance", "All 50 stocks over any date range — heatmap or ranked bars, with drawdown and volatility"),
