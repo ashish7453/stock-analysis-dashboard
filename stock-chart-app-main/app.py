@@ -1700,9 +1700,8 @@ def _chartink_backtest(clauses):
             out[clause] = pd.DataFrame(rows, columns=["Date", "Symbol", "Marketcapname", "Sector"])
         return out
     except Exception as e:
-        raise DataUnavailable(f"Could not get data from Chartink ({str(e)[:120]}). Download the CSV "
-                              f"from {CHARTINK_PAGE} (Backtest history -> Download) and upload it "
-                              "instead.") from None
+        raise DataUnavailable("Could not get the data right now. Try again in a few "
+                              "minutes, or choose Upload CSV.") from None
     finally:
         try:
             session.close()
@@ -1726,8 +1725,7 @@ def read_breadth_csv(df):
     df = df.rename(columns=lambda c: str(c).strip())
     low = {c.lower(): c for c in df.columns}
     if "date" not in low or "symbol" not in low:
-        raise DataUnavailable("The CSV needs 'Date' and 'Symbol' columns, like Chartink's "
-                              "backtest download.")
+        raise DataUnavailable("The CSV needs 'Date' and 'Symbol' columns.")
     out = pd.DataFrame({
         "Date": pd.to_datetime(df[low["date"]].astype(str).str.strip(), dayfirst=True, errors="coerce"),
         "Symbol": df[low["symbol"]].astype(str).str.strip(),
