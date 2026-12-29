@@ -603,7 +603,7 @@ def page_home():
         ("💱 Currencies vs USD", "16 currencies' moves against the US dollar over a date range"),
         ("📅 Seasonality", "Month-by-month return heatmap and win rates for any ticker"),
         ("🕯️ Candlestick Chart", "OHLC chart with volume for any Yahoo ticker"),
-        ("📈 Stocks Above 200 SMA", "Market breadth: count and % of Indian stocks above their 200-day SMA each day, from Chartink, by market cap and sector"),
+        ("📈 Stocks Above 200 SMA", "Market breadth: count and % of Indian stocks above their 200-day SMA each day, by market cap and sector"),
         ("🔎 Seasonality Finder", "Rank a stock list by how often each stock rose in a chosen month"),
         ("📶 EMA Crossover Signals", "BUY/SELL signals from the best weekly EMA crossover rules (EMA 3/8 + MACD exit for Nifty, 3/8 for Nasdaq, 14/17 for Dow), a sell warning, and a backtest vs buy & hold; or scan a whole list"),
     ], columns=["Tool", "What it shows"]), hide_index=True, width="stretch")
@@ -1182,28 +1182,26 @@ def cached_breadth_chartink(with_universe, version=core.CALC_VERSION):
 def page_breadth():
     st.header("Stocks Above 200 SMA")
     st.caption("Market breadth: how many Indian stocks close above their 200-day simple moving "
-               "average, day by day, from Chartink's public "
-               f"[Stocks above 200 SMA]({core.CHARTINK_PAGE}) screener (cash segment, last ~9 "
-               "months). Above 50% = most stocks in long-term uptrends; a falling line while the "
-               "Nifty rises = a narrowing rally.")
+               "average, day by day (cash segment, last ~9 months). Above 50% = most stocks in "
+               "long-term uptrends; a falling line while the Nifty rises = a narrowing rally.")
     c1, c2 = st.columns(2)
-    src = c1.radio("Data", ["Fetch from Chartink", "Upload Chartink CSV"], horizontal=True,
+    src = c1.radio("Data", ["Latest data", "Upload CSV"], horizontal=True,
                    key="br_src")
     basis = c2.radio("Percentage of", ["A fixed number of companies",
                                        "Stocks with 200+ days of prices that day"],
                      horizontal=True, key="br_basis",
                      help="Fixed: one total for every day (your 2,405). The other option counts, "
                           "for each day, the stocks old enough to have a 200-day average "
-                          "(from Chartink), so new listings don't distort the percentage.")
+                          ", so new listings don't distort the percentage.")
     fixed = basis.startswith("A fixed")
     total = int(st.number_input("Total companies", 100, 10000, 2405, step=5, key="br_total")) \
         if fixed else None
 
     uni = None
-    if src == "Upload Chartink CSV":
-        st.caption(f"On [Chartink]({core.CHARTINK_PAGE}), scroll to *Backtest history* and click "
-                   "**Download**; the CSV has Date, Symbol, Marketcapname and Sector columns.")
-        up = st.file_uploader("Chartink CSV", type="csv", key="br_file")
+    if src == "Upload CSV":
+        st.caption("One row per stock per day that closed above its 200 SMA, with columns Date "
+                   "(DD-MM-YYYY) and Symbol, plus optional Marketcapname and Sector.")
+        up = st.file_uploader("CSV file", type="csv", key="br_file")
         if up is None:
             return
         try:
@@ -1218,7 +1216,7 @@ def page_breadth():
                 st.warning(f"{e} Using a fixed total of 2,405 instead.")
                 fixed, total = True, 2405
     else:
-        with st.spinner("Getting the backtest history from Chartink..."):
+        with st.spinner("Getting the data..."):
             try:
                 long, uni = cached_breadth_chartink(not fixed, version=core.CALC_VERSION)
             except Exception as e:
@@ -1243,7 +1241,7 @@ def page_breadth():
     sub = (f"Total companies: {total:,}" if fixed else
            f"Of stocks with 200+ days of prices ({daily['Total'].iloc[-1]:,.0f} on {d0:%d %b %Y})")
     show_chart(charts.breadth_chart(daily, "Stocks Above 200 SMA: date-wise count & percentage",
-                                    f"{sub} · {daily.index[0]:%d %b %Y} – {d0:%d %b %Y} · Source: Chartink"))
+                                    f"{sub} · {daily.index[0]:%d %b %Y} – {d0:%d %b %Y}"))
 
     has_mc = long["Marketcapname"].astype(str).ne("n/a").any()
     has_sec = long["Sector"].astype(str).ne("n/a").any()
