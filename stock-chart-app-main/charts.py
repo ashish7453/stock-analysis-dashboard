@@ -279,6 +279,39 @@ def equity_curves(curves, title, height=420):
     return _base_layout(fig, title, height)
 
 
+# ------------------------------------------------------------ annual returns
+def annual_bars(df, title, avg=None, height=560):
+    """Calendar-year returns: green/red bars with the % on each, the year-to-date
+    bar drawn lighter, and an optional dashed average line."""
+    if df is None or df.empty:
+        return None
+    r = df["Return (%)"].astype(float)
+    ytd = df["Note"].str.startswith("Year to date")
+    part = df["Note"].str.startswith("Part year")
+    labels = [f"{y} YTD" if t else (f"{y}*" if p else str(y))
+              for y, t, p in zip(df["Year"], ytd, part)]
+    many = len(df) > 18
+    fig = go.Figure(go.Bar(
+        x=labels, y=r, marker_color=[UP if v >= 0 else DOWN for v in r],
+        marker_opacity=[0.55 if t else 1 for t in ytd], marker_line_width=0,
+        text=[] if len(df) > 35 else [f"{v:+.1f}%" if many else f"{v:+.2f}%" for v in r],
+        textposition="outside", constraintext="none", textangle=-90 if many else 0,
+        cliponaxis=False, textfont=dict(size=11 if many else 13),
+        customdata=list(zip(df["Start"], df["End"], df["Note"])),
+        hovertemplate=("<b>%{x}</b><br>Return %{y:+.2f}%<br>Start %{customdata[0]:,.2f}"
+                       "<br>End %{customdata[1]:,.2f}<br>%{customdata[2]}<extra></extra>")))
+    if avg is not None:
+        fig.add_hline(y=avg, line=dict(color="#888", width=1.5, dash="dash"),
+                      annotation_text=f"Average {avg:+.2f}%", annotation_position="top left",
+                      annotation_font=dict(size=12, color="#888"))
+    fig.update_yaxes(ticksuffix="%", zeroline=True, zerolinewidth=1.5,
+                     range=_range(min(0, r.min()), max(0, r.max()), 0.25 if many else 0.15))
+    fig.update_xaxes(type="category", tickangle=-90 if many else -45,
+                     tickfont=dict(size=11 if many else 13))
+    fig.update_layout(bargap=0.2, showlegend=False)
+    return _base_layout(fig, title, height)
+
+
 # ------------------------------------------------ Stocks above 200 SMA (breadth)
 def breadth_chart(daily, title, subtitle="", height=640):
     """Count (blue, left axis) and percentage (red, right axis) of stocks above
