@@ -601,6 +601,7 @@ def page_home():
         ("🌍 Country ETFs (USA)", "44 US-listed single-country ETFs ranked on 30/60/90-day returns"),
         ("🛢️ Commodities", "Gold, silver, oil, gas, base metals over a date range, with optional live refresh"),
         ("💱 Currencies vs USD", "16 currencies' moves against the US dollar over a date range"),
+        ("📊 Annual Returns", "Calendar-year returns for Nifty 50, Sensex, Nasdaq, Dow or any Yahoo symbol, for the years you pick, with this year to date"),
         ("📅 Seasonality", "Month-by-month return heatmap and win rates for any ticker"),
         ("🕯️ Candlestick Chart", "OHLC chart with volume for any Yahoo ticker"),
         ("📈 Stocks Above 200 SMA", "Market breadth: count and % of Indian stocks above their 200-day SMA each day, by market cap and sector"),
@@ -1289,6 +1290,83 @@ def page_candle():
 
 
 
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def cached_annual(ticker, version=core.CALC_VERSION):
+    return core.annual_returns(ticker)
+
+
+def page_annual():
+    st.header("Annual Returns")
+    st.caption("Calendar-year returns from each year's last close to the next; the current year "
+               "is year to date. Pick the years to show with the slider.")
+    c1, c2 = st.columns(2, vertical_alignment="bottom")
+    other = "Other (type a symbol)"
+    pick = c1.selectbox("Index", list(core.ANNUAL_PRESETS) + [other], key="ar_pick")
+    if pick == other:
+        ticker = c2.text_input("Yahoo symbol", "^GSPC", key="ar_ticker",
+                               help="^GSPC = S&P 500, ^NSEBANK = Nifty Bank, ^N225 = Nikkei, "
+                                    "GC=F = gold; Indian stocks end in .NS, e.g. TCS.NS"
+                               ).strip().upper()
+        name = ticker
+    else:
+        ticker, name = core.ANNUAL_PRESETS[pick], pick
+    if not ticker:
+        return
+    with st.spinner(f"Getting {name} prices..."):
+        try:
+            df = cached_annual(ticker, version=core.CALC_VERSION)
+        except Exception as e:
+            st.error(str(e))
+            return
+    years = df["Year"].tolist()
+    if len(years) > 1:
+        y0, y1 = st.select_slider("Years", options=years, value=(max(years[0], years[-1] - 10),
+                                                                 years[-1]), key=f"ar_years_{ticker}")
+    else:
+        y0 = y1 = years[0]
+    sel = df[(df["Year"] >= y0) & (df["Year"] <= y1)].reset_index(drop=True)
+    full = sel[sel["Note"] == ""]
+    ytd = sel[sel["Note"].str.startswith("Year to date")]
+
+    m = st.columns(5)
+    if not full.empty:
+        r = full["Return (%)"]
+        cagr = ((1 + r / 100).prod() ** (1 / len(r)) - 1) * 100
+        best, worst = full.loc[r.idxmax()], full.loc[r.idxmin()]
+        m[0].metric("Average year", f"{r.mean():+.2f}%", f"compound {cagr:+.2f}% a year",
+                    delta_color="off")
+        m[1].metric("Positive years", f"{(r > 0).sum()} of {len(r)}", f"{(r > 0).mean() * 100:.0f}%",
+                    delta_color="off")
+        m[2].metric("Best year", f"{best['Return (%)']:+.2f}%", str(best["Year"]), delta_color="off")
+        m[3].metric("Worst year", f"{worst['Return (%)']:+.2f}%", str(worst["Year"]), delta_color="off")
+    if not ytd.empty:
+        t = ytd.iloc[0]
+        m[4].metric(f"{t['Year']} so far", f"{t['Return (%)']:+.2f}%", t["Note"].split("(")[-1].rstrip(")"),
+                    delta_color="off")
+
+    label = f"{name} ({ticker})" if name != ticker else ticker
+    span = f"{y0}–{y1}" if y0 != y1 else str(y0)
+    show_chart(charts.annual_bars(sel, f"{label} Annual Returns, {span}",
+                                  avg=None if full.empty else full["Return (%)"].mean()))
+    notes = [n for n in sel["Note"] if n and not n.startswith("Year to date")]
+    if notes:
+        st.caption("* " + notes[0] + ", so that year is not a full calendar year.")
+    if not full.empty:
+        st.caption("Average, positive years, best and worst count full calendar years only "
+                   "(not the year-to-date bar).")
+
+    st.dataframe(sel.iloc[::-1], hide_index=True, width="stretch", column_config={
+        "Year": st.column_config.NumberColumn(format="%d"),
+        "Start": st.column_config.NumberColumn("Start price", format="%,.2f"),
+        "End": st.column_config.NumberColumn("End price", format="%,.2f"),
+        "Return (%)": st.column_config.NumberColumn(format="%+.2f%%")})
+    out = io.BytesIO()
+    sel.to_excel(out, sheet_name="Annual returns", index=False)
+    st.download_button("Download Excel", out.getvalue(),
+                       f"annual_returns_{re.sub(r'[^A-Za-z0-9]+', '', ticker)}_{y0}_{y1}.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 PAGES = {
     "Home": page_home,
     "🇮🇳 Nifty 50 Stock Performance": page_nifty50,
@@ -1309,6 +1387,7 @@ PAGES = {
     "🛢️ Commodities": page_commodities,
     "💱 Currencies vs USD": page_currencies,
     "📅 Seasonality": page_seasonality,
+    "📊 Annual Returns": page_annual,
     "🕯️ Candlestick Chart": page_candle,
     "📶 EMA Crossover Signals": page_ema,
 }
