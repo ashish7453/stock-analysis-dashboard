@@ -1328,21 +1328,19 @@ def page_annual():
     full = sel[sel["Note"] == ""]
     ytd = sel[sel["Note"].str.startswith("Year to date")]
 
-    m = st.columns(5)
+    m = st.columns(6)
     if not full.empty:
         r = full["Return (%)"]
         cagr = ((1 + r / 100).prod() ** (1 / len(r)) - 1) * 100
         best, worst = full.loc[r.idxmax()], full.loc[r.idxmin()]
-        m[0].metric("Average year", f"{r.mean():+.2f}%", f"compound {cagr:+.2f}% a year",
-                    delta_color="off")
-        m[1].metric("Positive years", f"{(r > 0).sum()} of {len(r)}", f"{(r > 0).mean() * 100:.0f}%",
-                    delta_color="off")
-        m[2].metric("Best year", f"{best['Return (%)']:+.2f}%", str(best["Year"]), delta_color="off")
-        m[3].metric("Worst year", f"{worst['Return (%)']:+.2f}%", str(worst["Year"]), delta_color="off")
+        m[0].metric("Average year", f"{r.mean():+.2f}%")
+        m[1].metric("Compound a year", f"{cagr:+.2f}%")
+        m[2].metric("Positive years", f"{(r > 0).sum()} of {len(r)}")
+        m[3].metric(f"Best year ({best['Year']})", f"{best['Return (%)']:+.2f}%")
+        m[4].metric(f"Worst year ({worst['Year']})", f"{worst['Return (%)']:+.2f}%")
     if not ytd.empty:
         t = ytd.iloc[0]
-        m[4].metric(f"{t['Year']} so far", f"{t['Return (%)']:+.2f}%", t["Note"].split("(")[-1].rstrip(")"),
-                    delta_color="off")
+        m[5].metric(f"{t['Year']} YTD", f"{t['Return (%)']:+.2f}%", help=t["Note"])
 
     label = f"{name} ({ticker})" if name != ticker else ticker
     span = f"{y0}–{y1}" if y0 != y1 else str(y0)
