@@ -1765,6 +1765,46 @@ def breadth_groups(long_df, col, day=None, ago=None):
     return out.sort_values("Above 200 SMA", ascending=False).rename_axis(col).reset_index()
 
 
+# ---------------------------------------------------------------- annual returns
+ANNUAL_PRESETS = {"Nifty 50": "^NSEI", "Sensex": "^BSESN",
+                  "Nasdaq Composite": "^IXIC", "Dow Jones": "^DJI"}
+
+
+def annual_returns(ticker):
+    """Calendar-year returns from year-end closes; the current year runs to the
+    latest close (year to date). The first year starts at the first price Yahoo
+    has, so it may be a part year. -> DataFrame with Year, Start, End,
+    Return (%), Note. Raises DataUnavailable if there are no prices."""
+    now = _naive_utc_now()
+    monthly = download_ohlc(ticker, "1970-01-01", now, interval="1mo")
+    daily = download_ohlc(ticker, now - timedelta(days=20), now)
+    if monthly.empty and daily.empty:
+        raise DataUnavailable(f"No price history for {ticker}. Check the symbol (Yahoo Finance "
+                              "format, e.g. ^GSPC, RELIANCE.NS) or try again in a minute.")
+    close = monthly["Close"] if not monthly.empty else daily["Close"]
+    year_end = close.groupby(close.index.year).last()
+    last_day = None
+    if not daily.empty:                       # exact latest close and its date
+        last_day = daily.index[-1]
+        year_end.loc[last_day.year] = float(daily["Close"].iloc[-1])
+        year_end = year_end.sort_index()
+    first_bar = monthly.index[0] if not monthly.empty else daily.index[0]
+    first_open = float((monthly if not monthly.empty else daily)["Open"].iloc[0])
+    rows, prev = [], None
+    for y, end_px in year_end.items():
+        if prev is None:
+            start_px = first_open if first_open > 0 else float(close.iloc[0])
+            note = (f"Part year: prices start {first_bar:%b %Y}" if first_bar.month > 1
+                    else "")
+        else:
+            start_px, note = prev, ""
+        if last_day is not None and y == last_day.year and y == now.year:
+            note = f"Year to date (to {last_day:%d %b %Y})"
+        rows.append((int(y), start_px, float(end_px), (end_px / start_px - 1) * 100, note))
+        prev = float(end_px)
+    return pd.DataFrame(rows, columns=["Year", "Start", "End", "Return (%)", "Note"])
+
+
 def _monthly_close_table(symbols, start, end, chunk=100):
     """Monthly closes (dividend-adjusted) for many symbols, batched;
     rows = calendar months (Period), columns = symbols."""
