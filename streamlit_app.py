@@ -982,17 +982,21 @@ def _ema_rule(key, recommended):
     return dict(core.EMA_PRESETS[name]), name
 
 
-def _rule_text(r):
-    sell = f"EMA {r['fast']} crosses below EMA {r['slow']}" + (
-        ", or a weekly MACD (12,26,9) bearish cross, whichever comes first" if r["macd_exit"] else "")
-    warn = (f" **Sell warning:** EMA {r['warn'][0]}/{r['warn'][1]} crosses down while the close is "
-            "below its 40-bar EMA." if r["warn"] else "")
-    return f"**Buy:** EMA {r['fast']} crosses above EMA {r['slow']}. **Sell:** {sell}.{warn}"
+def _rule_text(r, weekly=True):
+    tf, bar = ("weekly", "week") if weekly else ("daily", "day")
+    sell = f"{tf} EMA {r['fast']} crosses below EMA {r['slow']}" + (
+        f", or a {tf} MACD (12,26,9) bearish cross, whichever comes first" if r["macd_exit"] else "")
+    warn = (f" **Sell warning:** {tf} EMA {r['warn'][0]}/{r['warn'][1]} crosses down while the close "
+            f"is below its 40-{bar} EMA." if r["warn"] else "")
+    return (f"**Timeframe: {tf.upper()}** (EMAs of {tf} closes; signals come at the close of the "
+            f"{bar}).  \n**Buy:** {tf} EMA {r['fast']} crosses above EMA {r['slow']}. "
+            f"**Sell:** {sell}.{warn}")
 
 
 def page_ema():
     st.header("EMA Crossover Signals")
-    st.caption("BUY and SELL signals from moving-average crossovers on weekly closes, using the "
+    st.caption("BUY and SELL signals from moving-average crossovers, weekly by default (daily "
+               "also available), using the "
                "best rules from a backtest of Nifty 50 (1998–2026), Nasdaq (1975–2026) and Dow "
                "(1995–2026): fast EMA 3/8 worked best on Nifty and Nasdaq, with a MACD exit "
                "adding value on Nifty; on the Dow no crossover beat buy and hold. "
@@ -1022,24 +1026,28 @@ def page_ema():
         rule, rule_name = _ema_rule("emas", "Nifty best: EMA 3/8, sell on 3/8 or MACD" if indian
                                     else "Nasdaq best: EMA 3/8")
         default_cash = 6.0 if indian else 3.0
-    st.markdown(_rule_text(rule))
-    st.caption(f"Tested: {rule['tested']}")
+    weekly = st.radio("EMA crossover timeframe", ["Weekly", "Daily"], horizontal=True,
+                      key="ema_tf", help="Weekly: EMAs of weekly closes, one bar = one week. "
+                                         "Daily: EMAs of daily closes. The presets were tested "
+                                         "on weekly bars.") == "Weekly"
+    st.markdown(_rule_text(rule, weekly))
+    st.caption(f"Tested: {rule['tested']}" + ("" if weekly or rule_name == "Custom" else
+               " These presets were tested on weekly bars; on daily bars they give many more "
+               "signals and the results can differ a lot."))
 
     with st.expander("Settings"):
-        c = st.columns(5)
-        weekly = c[0].selectbox("Bars", ["Weekly", "Daily"], key="ema_tf",
-                                help="The rules were tested on weekly bars.") == "Weekly"
-        confirm = int(c[1].number_input(
+        c = st.columns(4)
+        confirm = int(c[0].number_input(
             "Confirm bars", 1, 10, 1, key="ema_confirm",
             help="1 = act on the bar the EMAs cross. 2+ = act once the cross has held that "
                  "many bars: fewer false signals, later entries."))
-        completed = c[2].toggle("Completed bars only", True, key="ema_done",
+        completed = c[1].toggle("Completed bars only", True, key="ema_done",
                                 help="Leave out the bar still forming (this week, or today).")
-        cash = float(c[3].number_input("Interest on cash, % a year", 0.0, 15.0, default_cash, 0.5,
+        cash = float(c[2].number_input("Interest on cash, % a year", 0.0, 15.0, default_cash, 0.5,
                                        key=f"ema_cash_{default_cash}",
                                        help="Earned while out of the market. The report used "
                                             "6% for India and 3% for the US."))
-        cost = float(c[4].number_input("Cost per buy or sell, %", 0.0, 2.0, 0.1, 0.05, key="ema_cost"))
+        cost = float(c[3].number_input("Cost per buy or sell, %", 0.0, 2.0, 0.1, 0.05, key="ema_cost"))
     if rule["fast"] >= rule["slow"]:
         st.error("The fast EMA must be shorter than the slow EMA.")
         return
@@ -1061,7 +1069,9 @@ def page_ema():
                 return
         name = next((n.get(ticker) for n in core.EMA_SCAN_LISTS.values() if ticker in n), None)
         label = f"{name} ({ticker})" if name else ticker
-        st.markdown(f"#### {label}: {_signal_badge(sm['Signal'])}", unsafe_allow_html=True)
+        st.markdown(f"#### {label}: {_signal_badge(sm['Signal'])} "
+                    f"<span style='font-size:1rem;opacity:.75'>{'Weekly' if weekly else 'Daily'} "
+                    f"EMA {rule['fast']}/{rule['slow']} crossover</span>", unsafe_allow_html=True)
         st.caption(f"Last {'completed week' if weekly and completed else 'bar'}: "
                    f"{sm['Last date']:%d %b %Y}, close {sm['Last close']:,.2f}. Rule: {rule_name}.")
         left, right = st.columns([3, 2])
@@ -1151,7 +1161,8 @@ def page_ema():
     m[1].metric("SELL", int((df["Signal"] == "SELL").sum()))
     m[2].metric(f"New in the last {'2 weeks' if weekly else '2 days'}", int(df["New"].sum()))
     m[3].metric("Sell warnings active", int((df.get("Sell warning", pd.Series(dtype=str)) == "ACTIVE").sum()))
-    st.caption(f"{list_name}, rule: {rule_name}. Newest signals first. "
+    st.caption(f"{list_name}, {'weekly' if weekly else 'daily'} EMA crossovers, rule: {rule_name}. "
+               "Newest signals first. "
                f"*{unit.title()} since* counts bars after the signal bar.")
     view = df.rename(columns={"Bars since": f"{unit.title()} since"}).drop(columns=["New"])
     sig_style = lambda v: (f"color:{'#16a34a' if v == 'BUY' else '#dc2626' if v == 'SELL' else ''};"
